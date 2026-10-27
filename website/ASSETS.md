@@ -6,4 +6,10 @@ Prompt: Create a single photographic sample image for a small photo-sharing card
 
 # Motion
 
-Native radio controls switch photo, link, and text examples without JavaScript. Each pointer-selected example plays one short transfer; it does not loop. Keyboard selection and reduced-motion preferences skip the animation. Pointer presses use a 160 ms transform transition, with hover motion limited to hover-capable devices.
+The landing page currently uses only short button and accordion transitions. The hero and feature panels reserve space for future product screenshots and sync motion. Reduced-motion preferences disable transitions.
+
+# Current landing page artwork and fonts
+
+`public/assets/hero-mountains.png` is original generated artwork for the sky and mountain hero. Prompt: “Serene clear cyan-blue sky above distant layered pale blue snow-capped mountain ranges along the bottom edge, with luminous white haze at the horizon; upper 70 percent mostly sky; no text, logos, UI, people, or buildings.” Generated with the built-in image tool.
+
+`public/assets/eb-garamond.ttf` and `public/assets/geist.ttf` are local Google Fonts assets used for the reference-matched display and interface typography. The product presentation panels remain illustrative placeholders until real Airclip screenshots and motion assets are ready.

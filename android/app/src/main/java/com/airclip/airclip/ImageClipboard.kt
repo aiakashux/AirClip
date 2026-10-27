@@ -22,6 +22,12 @@ object ImageClipboard {
         decode(record.imageDataBase64)
             ?: persistedFile(context, record.imageFileName)?.let { BitmapFactory.decodeFile(it.path) }
 
+    fun sizeBytes(context: Context, record: ClipItemRecord): Long? =
+        record.file?.size?.takeIf { it >= 0 }
+            ?: record.imageDataBase64
+                ?.let { runCatching { Base64.decode(it, Base64.DEFAULT).size.toLong() }.getOrNull() }
+            ?: persistedFile(context, record.imageFileName)?.length()
+
     fun persist(context: Context, record: ClipItemRecord): ClipItemRecord {
         if (record.kind != ClipKind.IMAGE.name || record.imageDataBase64 == null) return record
         val bytes = runCatching { Base64.decode(record.imageDataBase64, Base64.DEFAULT) }.getOrNull()

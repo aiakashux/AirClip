@@ -423,7 +423,6 @@ fun AirclipAlertHost(
         (current ?: displayed)?.let { item ->
             AirclipBottomAlert(
                 item = item,
-                onDismiss = state::dismiss,
                 onAction = state::performAction,
                 modifier = Modifier.blur(blurRadius),
             )
@@ -434,32 +433,31 @@ fun AirclipAlertHost(
 @Composable
 private fun AirclipBottomAlert(
     item: AirclipAlertItem,
-    onDismiss: () -> Unit,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAirclipColors.current
-    val foreground = if (item.kind == AirclipAlertKind.DANGER) c.yellow else c.textPrimary
+    val foreground = if (item.kind == AirclipAlertKind.DANGER) c.yellow else Color.White.copy(alpha = 0.92f)
     Row(
         modifier = modifier
             .widthIn(max = 520.dp)
             .shadow(
                 elevation = 8.dp,
-                shape = RoundedCornerShape(24.dp),
-                ambientColor = Color(0x1F18274B),
-                spotColor = Color(0x1418274B),
+                shape = RoundedCornerShape(16.dp),
+                ambientColor = Color(0x40000000),
+                spotColor = Color(0x30000000),
             )
-            .clip(RoundedCornerShape(24.dp))
-            .background(c.bgElevated)
-            .border(1.dp, c.borderSubtle, RoundedCornerShape(24.dp))
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1C1C1E))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.weight(1f, fill = false),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val icon = when (item.kind) {
                 AirclipAlertKind.SUCCESS -> R.drawable.ic_alert_check
@@ -471,14 +469,14 @@ private fun AirclipBottomAlert(
                     painter = painterResource(it),
                     contentDescription = null,
                     tint = foreground,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
             Text(
                 item.message,
                 color = foreground,
-                fontSize = 16.sp,
-                lineHeight = 21.sp,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -489,18 +487,9 @@ private fun AirclipBottomAlert(
             TextButton(onClick = onAction, contentPadding = PaddingValues(0.dp)) {
                 Text(
                     item.actionLabel,
-                    color = c.accent,
+                    color = Color(0xFFA59DFF),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                )
-            }
-        } else {
-            IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_alert_close),
-                    contentDescription = "Dismiss",
-                    tint = c.textSecondary,
-                    modifier = Modifier.size(20.dp),
                 )
             }
         }

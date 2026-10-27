@@ -5,6 +5,35 @@ import Quartz
 import QuickLookUI
 import Carbon
 import UniformTypeIdentifiers
+import ImageIO
+
+private enum ClipboardRowThumbnailCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for item: ClipboardItem) -> NSImage? {
+        let key = item.id.uuidString as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let data = item.imageData,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 72,
+                ] as CFDictionary
+              ) else { return nil }
+
+        let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+        cache.setObject(image, forKey: key, cost: thumbnail.width * thumbnail.height * 4)
+        return image
+    }
+}
 
 private struct DroppedFileCandidate: Identifiable {
     let url: URL
@@ -767,6 +796,64 @@ private struct ClipboardItemGroup: Identifiable {
     var id: String { title }
 }
 
+private struct ClipboardHistoryRow<Badge: View>: View {
+    let item: ClipboardItem
+    let isSelected: Bool
+    let badge: Badge
+    let titleColor: Color
+    let timestamp: String
+    let onSelect: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: .center, spacing: 10) {
+                badge
+                VStack(alignment: .leading, spacing: 4) {
+                    if item.clipType == .url {
+                        URLClipRowText(item: item)
+                    } else {
+                        Text(item.text)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(titleColor)
+                            .lineSpacing(2.2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Text(timestamp)
+                        .font(.system(size: 12))
+                        .foregroundColor(MainWindowLayout.listMetaText)
+                }
+            }
+            .padding(8)
+            .frame(height: MainWindowLayout.rowHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(backgroundColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? MainWindowPalette.itemSelectedBorder : .clear,
+                                lineWidth: isSelected ? 0.5 : 0,
+                            )
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: MainWindowMotion.hoverDuration), value: isHovered)
+    }
+
+    private var backgroundColor: Color {
+        if isSelected { return MainWindowPalette.itemSelectedFill }
+        if isHovered { return MainWindowPalette.itemHoverFill }
+        return .clear
+    }
+}
+
 private struct ClipboardWorkspace: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -787,7 +874,6 @@ private struct ClipboardWorkspace: View {
     @State private var canScrollFiltersLeft = false
     @State private var canScrollFiltersRight = false
     @State private var hoveredFilterScrollDirection: Int?
-    @State private var hoveredItemID: UUID?
     @State private var knownItemIDs = Set<UUID>()
     @State private var animateRemoteInsertion = false
     @FocusState private var searchFocused: Bool
@@ -1174,55 +1260,17 @@ private struct ClipboardWorkspace: View {
 
     private func clipRow(_ item: ClipboardItem) -> some View {
         let active = selectedItem?.id == item.id
-        let hovered = hoveredItemID == item.id
-        return Button {
-            searchFocused = false
-            selectedItem = item
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                clipTypeBadge(for: item)
-                VStack(alignment: .leading, spacing: 4) {
-                    if item.clipType == .url {
-                        URLClipRowText(item: item)
-                    } else {
-                        Text(item.text)
-                            .font(titleFont(for: item))
-                            .foregroundColor(titleColor(for: item))
-                            .lineSpacing(2.2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    HStack(spacing: 0) {
-                        Text(relativeTime(item.receivedAt))
-                    }
-                    .font(.system(size: 12))
-                    .foregroundColor(MainWindowLayout.listMetaText)
-                }
-            }
-            .padding(8)
-            .frame(height: MainWindowLayout.rowHeight)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(rowBackground(active: active, hovered: hovered))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(rowStroke(active: active, hovered: hovered), lineWidth: rowStrokeWidth(active: active, hovered: hovered))
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: MainWindowMotion.hoverDuration)) {
-                if hovering {
-                    hoveredItemID = item.id
-                } else if hoveredItemID == item.id {
-                    hoveredItemID = nil
-                }
-            }
-        }
+        return ClipboardHistoryRow(
+            item: item,
+            isSelected: active,
+            badge: clipTypeBadge(for: item),
+            titleColor: titleColor(for: item),
+            timestamp: relativeTime(item.receivedAt),
+            onSelect: {
+                searchFocused = false
+                selectedItem = item
+            },
+        )
         .contextMenu {
             if item.clipType == .file {
                 Button {
@@ -1257,21 +1305,6 @@ private struct ClipboardWorkspace: View {
                 Label("Delete", systemImage: "trash")
             }
         }
-    }
-
-    private func rowBackground(active: Bool, hovered: Bool) -> Color {
-        if active { return MainWindowPalette.itemSelectedFill }
-        if hovered { return MainWindowPalette.itemHoverFill }
-        return .clear
-    }
-
-    private func rowStroke(active: Bool, hovered: Bool) -> Color {
-        if active { return MainWindowPalette.itemSelectedBorder }
-        return .clear
-    }
-
-    private func rowStrokeWidth(active: Bool, hovered: Bool) -> CGFloat {
-        active ? 0.5 : 0
     }
 
     private var emptyListState: some View {
@@ -1345,7 +1378,7 @@ private struct ClipboardWorkspace: View {
                     ? MainWindowLayout.imageBadgeFill
                     : MainWindowLayout.imagePreviewBadgeFill
             ) {
-                if let image = item.imageData.flatMap(NSImage.init(data:)) {
+                if let image = ClipboardRowThumbnailCache.image(for: item) {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -1710,6 +1743,30 @@ private struct FileAvailabilityShimmer: View {
                 }
             }
         }
+    }
+}
+
+enum ColorPreviewHex {
+    static func normalized(_ input: String) -> String? {
+        var digits = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPrefix = digits.hasPrefix("#")
+        if hasPrefix {
+            digits.removeFirst()
+        } else {
+            guard digits.count == 6,
+                  digits.allSatisfy(\.isHexDigit),
+                  digits.contains(where: ("A"..."F").contains),
+                  digits == digits.uppercased()
+            else { return nil }
+        }
+
+        if digits.count == 3 || digits.count == 4 {
+            digits = digits.map { "\($0)\($0)" }.joined()
+        }
+        guard digits.count == 6 || digits.count == 8,
+              digits.allSatisfy(\.isHexDigit)
+        else { return nil }
+        return digits.uppercased()
     }
 }
 
@@ -2085,13 +2142,7 @@ private struct PreviewContent: View {
         let hex: String
 
         init?(hex: String) {
-            var digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard digits.hasPrefix("#") else { return nil }
-            digits.removeFirst()
-            if digits.count == 3 || digits.count == 4 {
-                digits = digits.map { "\($0)\($0)" }.joined()
-            }
-            guard digits.count == 6 || digits.count == 8,
+            guard let digits = ColorPreviewHex.normalized(hex),
                   let value = UInt32(digits, radix: 16) else { return nil }
 
             red = Int((value >> (digits.count == 8 ? 24 : 16)) & 0xFF)
@@ -3976,28 +4027,28 @@ private struct SettingsPanel: View {
                             AppUpdateController.shared.checkForUpdates()
                         }
                         settingsDivider
-                        Menu {
-                            Button {
-                                analytics.isEnabled = true
-                                analytics.flushIfDue()
+                        settingsRow(
+                            icon: .shield,
+                            iconTint: MainWindowPalette.secondaryText,
+                            iconFill: MainWindowPalette.activeFill,
+                            title: "Help improve Airclip",
+                            subtitle: "Anonymous feature counts help us improve Airclip. Clipboard content is never shared."
+                        ) {
+                            Menu {
+                                Button {
+                                    analytics.isEnabled = true
+                                    analytics.flushIfDue()
+                                } label: {
+                                    if analytics.isEnabled { Label("Allow", systemImage: "checkmark") }
+                                    else { Text("Allow") }
+                                }
+                                Button {
+                                    analytics.isEnabled = false
+                                } label: {
+                                    if !analytics.isEnabled { Label("Don't allow", systemImage: "checkmark") }
+                                    else { Text("Don't allow") }
+                                }
                             } label: {
-                                if analytics.isEnabled { Label("Allow", systemImage: "checkmark") }
-                                else { Text("Allow") }
-                            }
-                            Button {
-                                analytics.isEnabled = false
-                            } label: {
-                                if !analytics.isEnabled { Label("Don't allow", systemImage: "checkmark") }
-                                else { Text("Don't allow") }
-                            }
-                        } label: {
-                            settingsRow(
-                                icon: .shield,
-                                iconTint: MainWindowPalette.secondaryText,
-                                iconFill: MainWindowPalette.activeFill,
-                                title: "Help improve Airclip",
-                                subtitle: "Anonymous feature counts help us improve Airclip. Clipboard content is never shared."
-                            ) {
                                 HStack(spacing: 6) {
                                     Text(analytics.isEnabled ? "Allowed" : "Not allowed")
                                     Image(systemName: "chevron.down")
@@ -4007,12 +4058,14 @@ private struct SettingsPanel: View {
                                 .foregroundColor(MainWindowPalette.secondaryText)
                                 .frame(width: 180, alignment: .trailing)
                             }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .buttonStyle(.plain)
+                            .frame(width: 180, alignment: .trailing)
+                            .accessibilityLabel("Anonymous analytics")
+                            .accessibilityValue(analytics.isEnabled ? "Allowed" : "Not allowed")
+                            .accessibilityHint("Choose whether to share anonymous feature counts")
                         }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Anonymous analytics")
-                        .accessibilityValue(analytics.isEnabled ? "Allowed" : "Not allowed")
-                        .accessibilityHint("Choose whether to share anonymous feature counts")
                     }
                 }
 
@@ -4349,28 +4402,28 @@ private struct SettingsPanel: View {
     }
 
     private var downloadLocationMenuRow: some View {
-        Menu {
-            Button {
-                downloadLocation.resetToDownloads()
-            } label: {
-                if downloadLocation.usesDefaultDownloadsFolder {
-                    Label("Downloads", systemImage: "checkmark")
-                } else {
-                    Text("Downloads")
+        settingsRow(
+            icon: .fileDownload,
+            iconTint: MainWindowPalette.secondaryText,
+            iconFill: MainWindowPalette.activeFill,
+            title: "Download location",
+            subtitle: downloadLocation.displayPath
+        ) {
+            Menu {
+                Button {
+                    downloadLocation.resetToDownloads()
+                } label: {
+                    if downloadLocation.usesDefaultDownloadsFolder {
+                        Label("Downloads", systemImage: "checkmark")
+                    } else {
+                        Text("Downloads")
+                    }
                 }
-            }
-            Divider()
-            Button("Choose Folder…") {
-                chooseDownloadFolder()
-            }
-        } label: {
-            settingsRow(
-                icon: .fileDownload,
-                iconTint: MainWindowPalette.secondaryText,
-                iconFill: MainWindowPalette.activeFill,
-                title: "Download location",
-                subtitle: downloadLocation.displayPath
-            ) {
+                Divider()
+                Button("Choose Folder…") {
+                    chooseDownloadFolder()
+                }
+            } label: {
                 HStack(spacing: 8) {
                     Text(downloadLocation.folderURL.lastPathComponent)
                         .font(.system(size: 13))
@@ -4381,10 +4434,11 @@ private struct SettingsPanel: View {
                 }
                 .frame(width: 180, alignment: .trailing)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .frame(width: 180, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .buttonStyle(.plain)
     }
 
     private func chooseDownloadFolder() {
@@ -4512,29 +4566,29 @@ private struct SettingsPanel: View {
 
     @ViewBuilder
     private var historyMenuRow: some View {
-        Menu {
-            ForEach(historyOptions.indices, id: \.self) { index in
-                Button {
-                    updateHistoryDepth(index)
-                } label: {
-                    HStack {
-                        Text(historyOptions[index])
-                            .frame(width: 104, alignment: .leading)
-                        Spacer(minLength: 12)
-                        if historyDepth == index {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .semibold))
+        settingsRow(
+            icon: .clock,
+            iconTint: MainWindowPalette.secondaryText,
+            iconFill: MainWindowPalette.activeFill,
+            title: "Keep history for"
+        ) {
+            Menu {
+                ForEach(historyOptions.indices, id: \.self) { index in
+                    Button {
+                        updateHistoryDepth(index)
+                    } label: {
+                        HStack {
+                            Text(historyOptions[index])
+                                .frame(width: 104, alignment: .leading)
+                            Spacer(minLength: 12)
+                            if historyDepth == index {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
                         }
                     }
                 }
-            }
-        } label: {
-            settingsRow(
-                icon: .clock,
-                iconTint: MainWindowPalette.secondaryText,
-                iconFill: MainWindowPalette.activeFill,
-                title: "Keep history for"
-            ) {
+            } label: {
                 HStack(spacing: 8) {
                     Text(historyOptions[historyDepth])
                         .font(.system(size: 13))
@@ -4544,10 +4598,11 @@ private struct SettingsPanel: View {
                 }
                 .frame(width: 140, alignment: .trailing)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .frame(width: 140, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .buttonStyle(.plain)
     }
 
     private func updateHistoryDepth(_ value: Int) {

@@ -119,6 +119,9 @@ import androidx.core.content.FileProvider
 
 private val BearyFontFamily = FontFamily(Font(R.font.beary))
 private val ImagePreviewCache = LruCache<String, Bitmap>(24)
+private val FileThumbnailCache = object : LruCache<String, Bitmap>(8 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+}
 
 private data class ClipboardFeedGroups(
     val all: List<ClipItemRecord>,
@@ -207,10 +210,11 @@ fun ClipboardScreen(
         )
     }
 
-    Scaffold(
-        containerColor = c.bgBase,
-        contentWindowInsets = WindowInsets(0.dp),
-    ) { padding ->
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = c.bgBase,
+            contentWindowInsets = WindowInsets(0.dp),
+        ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -287,6 +291,17 @@ fun ClipboardScreen(
                     )
                 }
             }
+        }
+        }
+
+        if (previewRecord != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                    .background(BottomSheetDefaults.ScrimColor),
+            )
         }
     }
 
@@ -815,12 +830,28 @@ private fun FileVisual(
     iconSize: Dp = size * 0.86f,
 ) {
     val c = LocalAirclipColors.current
-    val bytes = remember(record.file?.thumbnailBase64) {
-        record.file?.thumbnailBase64?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
+    val thumbnailBase64 = record.file?.thumbnailBase64
+    val thumbnailKey = record.file?.id
+    val thumbnailSize = thumbnailBase64?.length
+    val bitmap by produceState(
+        initialValue = thumbnailKey?.let(FileThumbnailCache::get),
+        key1 = thumbnailKey,
+        key2 = thumbnailSize,
+    ) {
+        val key = thumbnailKey
+        val encoded = thumbnailBase64
+        if (value == null && key != null && !encoded.isNullOrEmpty()) {
+            value = withContext(Dispatchers.Default) {
+                FileThumbnailCache.get(key) ?: runCatching {
+                    val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()?.also { FileThumbnailCache.put(key, it) }
+            }
+        }
     }
-    val bitmap = remember(bytes) { bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
-    if (bitmap != null && (size > 28.dp || record.file?.let { isImageFile(it.name, it.mimeType) } == true)) {
-        Image(bitmap.asImageBitmap(), contentDescription = null,
+    val decodedBitmap = bitmap
+    if (decodedBitmap != null && (size > 28.dp || record.file?.let { isImageFile(it.name, it.mimeType) } == true)) {
+        Image(decodedBitmap.asImageBitmap(), contentDescription = null,
             modifier = Modifier.size(size).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
     } else {
         val name = record.file?.name.orEmpty()
@@ -1145,11 +1176,14 @@ private fun ImageFeedItem(record: ClipItemRecord, timeStr: String) {
 private fun rememberPreviewBitmap(record: ClipItemRecord): Bitmap? {
     if (record.imageDataBase64 == null && record.imageFileName == null) return null
     val context = LocalContext.current.applicationContext
-    val cacheKey = remember(record.messageId, record.imageDataBase64, record.imageFileName) { record.messageId }
+    val imageDataLength = record.imageDataBase64?.length
+    val cacheKey = remember(record.messageId, imageDataLength, record.imageFileName) {
+        "${record.messageId}:${imageDataLength ?: record.imageFileName.orEmpty()}"
+    }
     return produceState(
         initialValue = ImagePreviewCache.get(cacheKey),
         key1 = cacheKey,
-        key2 = record.imageFileName,
+        key2 = imageDataLength,
     ) {
         if (value != null) return@produceState
         value = withContext(Dispatchers.Default) {
@@ -1267,6 +1301,16 @@ private fun ClipPreviewSheet(
     val playableFile = record.file?.let { isPlayableFile(it.name, it.mimeType) } == true
     val temporaryPreviewFile = remember(record, fileTransfer) { SyncEngine.availablePreviewFile(record) }
     val bitmap = if (kind == ClipKind.IMAGE) rememberPreviewBitmap(record) else null
+    val previewContext = LocalContext.current.applicationContext
+    val imageSizeBytes by produceState<Long?>(
+        null,
+        record.messageId,
+        record.imageDataBase64?.length,
+        record.imageFileName,
+        record.file?.size,
+    ) {
+        value = withContext(Dispatchers.IO) { ImageClipboard.sizeBytes(previewContext, record) }
+    }
     val linkPreview = if (kind == ClipKind.URL) rememberLinkPreview(record) else null
     val embeddedLinkPreview = if (kind == ClipKind.TEXT) rememberEmbeddedLinkPreview(record.displayText) else null
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1312,7 +1356,7 @@ private fun ClipPreviewSheet(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 20.dp),
         ) {
-            if (kind != ClipKind.FILE) {
+            if (kind != ClipKind.FILE && kind != ClipKind.IMAGE) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1324,7 +1368,7 @@ private fun ClipPreviewSheet(
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
 
             Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())) {
@@ -1333,7 +1377,7 @@ private fun ClipPreviewSheet(
                         val file = record.file
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1386,41 +1430,9 @@ private fun ClipPreviewSheet(
                                 fileTransfer?.error?.let { Text(it, color = c.destructive) }
                             }
 
-                            if (file != null) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Information", fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                        color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
-                                    val rows = buildList {
-                                        add("Source" to sourceNameFor(record.fromDeviceId))
-                                        add("Type" to "File")
-                                        add("Size" to formatFileSize(file.size))
-                                        file.mimeType.takeIf { it.isNotBlank() }?.let { add("Format" to it) }
-                                        file.width?.let { width -> file.height?.let { height -> add("Dimensions" to "${width} × ${height}") } }
-                                        file.durationMs?.let { add("Duration" to "${it / 1000}s") }
-                                        file.artist?.let { add("Artist" to it) }
-                                        file.album?.let { add("Album" to it) }
-                                        add("Copied" to formatTime(record.timestampMs))
-                                    }
-                                    rows.forEachIndexed { index, (label, value) ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (index % 2 == 0) c.bgElevated else Color.Transparent)
-                                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(label, fontSize = 14.sp, color = c.textSecondary)
-                                            Spacer(Modifier.width(16.dp))
-                                            Text(value, fontSize = 14.sp, color = c.textPrimary,
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false))
-                                        }
-                                    }
-                                }
-                            }
+                            PreviewInformationTable(
+                                rows = previewInformationRows(record, kind, bitmap, imageSizeBytes),
+                            )
                         }
                     }
                     ClipKind.URL -> linkPreview?.let { LinkPreview(it, Modifier.fillMaxWidth()) }
@@ -1430,11 +1442,20 @@ private fun ClipPreviewSheet(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp),
                         )
-                        val name = record.imageFileName ?: record.displayText.takeIf { !it.startsWith("Image ") } ?: "Image"
-                        Text(name, fontSize = 18.sp, lineHeight = 27.sp, fontWeight = FontWeight.Medium, color = c.textPrimary)
-                        bitmap?.let {
-                            Text("${it.width} × ${it.height} px · ${String.format(Locale.US, "%.2f", it.width.toFloat() / it.height)}:1", fontSize = 14.sp, color = c.textSecondary)
-                        }
+                        Text(
+                            imagePreviewName(record, bitmap),
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textPrimary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        PreviewInformationTable(
+                            rows = previewInformationRows(record, kind, bitmap, imageSizeBytes),
+                        )
                     }
                     ClipKind.COLOR -> {
                         val color = parseClipboardColor(record.displayText)?.let(::Color) ?: Color(0xFF808080)
@@ -1545,6 +1566,87 @@ private fun ClipPreviewSheet(
                     }
                 }
                 PreviewResourceIconButton(R.drawable.ic_clip_delete, "Delete", onDelete, c.destructive)
+            }
+        }
+    }
+}
+
+private fun imagePreviewName(record: ClipItemRecord, bitmap: Bitmap?): String =
+    record.file?.name?.takeIf { it.isNotBlank() }
+        ?: record.displayText.takeIf {
+            it.isNotBlank() && it != record.imageFileName && !it.startsWith("Image ")
+        }
+        ?: bitmap?.let { "Image ${it.width}×${it.height}" }
+        ?: "Image"
+
+private fun previewInformationRows(
+    record: ClipItemRecord,
+    kind: ClipKind,
+    bitmap: Bitmap?,
+    imageSizeBytes: Long?,
+): List<Pair<String, String>> = buildList {
+    val file = record.file
+    add("Source" to sourceNameFor(record.fromDeviceId))
+    add("Type" to when {
+        file != null && isImageFile(file.name, file.mimeType) -> "Image"
+        kind == ClipKind.IMAGE -> "Image"
+        else -> "File"
+    })
+
+    if (file != null) {
+        add("Size" to formatFileSize(file.size))
+        file.mimeType.takeIf { it.isNotBlank() }?.let { add("Format" to it) }
+        file.width?.let { width -> file.height?.let { height -> add("Dimensions" to "$width × $height") } }
+        file.durationMs?.let { add("Duration" to "${it / 1000}s") }
+        file.artist?.let { add("Artist" to it) }
+        file.album?.let { add("Album" to it) }
+        add("Name" to file.name)
+    } else if (kind == ClipKind.IMAGE) {
+        bitmap?.let { add("Dimensions" to "${it.width} × ${it.height}") }
+        imageSizeBytes?.let { add("Size" to formatFileSize(it)) }
+        add("Name" to imagePreviewName(record, bitmap))
+    }
+
+    add("Copied" to formatTime(record.timestampMs))
+}
+
+@Composable
+private fun PreviewInformationTable(rows: List<Pair<String, String>>) {
+    val c = LocalAirclipColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Information",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.textSecondary,
+            modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+        )
+        rows.forEachIndexed { index, (label, value) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        when {
+                            index % 2 != 0 -> Color.Transparent
+                            c.isDark -> c.bgElevated
+                            else -> Color(0xFFF2F3F5)
+                        },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(label, fontSize = 14.sp, color = c.textSecondary)
+                Text(
+                    value,
+                    fontSize = 14.sp,
+                    color = c.textPrimary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

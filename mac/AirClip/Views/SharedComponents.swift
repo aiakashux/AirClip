@@ -249,7 +249,7 @@ struct AirclipBottomAlert: View {
     let onAction: () -> Void
 
     private var foreground: Color {
-        item.kind == .danger ? .warningYellow : .textPrimary
+        item.kind == .danger ? .warningYellow : Color.white.opacity(0.92)
     }
 
     var body: some View {
@@ -280,16 +280,16 @@ struct AirclipBottomAlert: View {
                 Button(actionTitle, action: onAction)
                     .buttonStyle(.plain)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.accent)
+                    .foregroundColor(Color(hex: "#A59DFF"))
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.bgElevated)
+                .fill(Color(hex: "#1C1C1E"))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.borderSubtle, lineWidth: 0.5))
+                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
         )
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .frame(maxWidth: 420)

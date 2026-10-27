@@ -466,12 +466,16 @@ final class LocalHistoryStore {
         try? ctx.save()
     }
 
-    func clear(throughMs: Int64) {
+    @discardableResult
+    func clear(throughMs: Int64) -> Set<String> {
         let cutoff = Date(timeIntervalSince1970: TimeInterval(throughMs) / 1000)
         let ctx = container.mainContext
-        let descriptor = FetchDescriptor<ClipboardItem>(predicate: #Predicate { $0.receivedAt <= cutoff })
-        if let items = try? ctx.fetch(descriptor) { items.forEach { ctx.delete($0) } }
+        let descriptor = FetchDescriptor<ClipboardItem>()
+        guard let items = try? ctx.fetch(descriptor) else { return [] }
+        let retained = items.filter { $0.receivedAt > cutoff }
+        items.filter { $0.receivedAt <= cutoff }.forEach { ctx.delete($0) }
         try? ctx.save()
+        return Set(retained.compactMap { $0.fileMetadata?.id })
     }
 
     func latestPacket() -> ClipboardPacket? {

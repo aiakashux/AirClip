@@ -43,6 +43,8 @@ final class StatusBarController: NSObject {
     private var mainWindow: NSWindow?
     private var menuBarIconShowsUnread = false
     private var eventMonitor: GlobalEventMonitor?
+    private var statusItemHoverMonitor: GlobalEventMonitor?
+    private var isPointerOverStatusItem = false
     private var desktopOpenWorkItem: DispatchWorkItem?
     private var activeSpaceObserver: NSObjectProtocol?
     private var unreadObserver: AnyCancellable?
@@ -69,6 +71,13 @@ final class StatusBarController: NSObject {
         item.button?.target = self
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
+        statusItemHoverMonitor = GlobalEventMonitor(mask: [.mouseMoved]) { [weak self] _ in
+            let pointerLocation = NSEvent.mouseLocation
+            Task { @MainActor in
+                self?.updateStatusItemHover(at: pointerLocation)
+            }
+        }
+        statusItemHoverMonitor?.start()
         installPasteHotKeyHandler()
         hotKeyObserver = PasteShortcutStore.shared.$shortcut
             .sink { [weak self] _ in self?.updatePasteHotKeyRegistration() }
@@ -103,10 +112,12 @@ final class StatusBarController: NSObject {
         p.contentViewController = hc
         panel = p
 
-        // Dismiss on outside clicks — post notification so cards animate out first
+        // Dismiss on outside clicks. Local events matter when the main Airclip window
+        // is active; global events cover clicks in other applications.
         eventMonitor = GlobalEventMonitor(mask: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            if self?.isPanelVisible == true {
-                NotificationCenter.default.post(name: .panelWillClose, object: nil)
+            let pointerLocation = NSEvent.mouseLocation
+            Task { @MainActor in
+                self?.dismissPopoverIfClickedOutside(at: pointerLocation)
             }
         }
 
@@ -118,6 +129,7 @@ final class StatusBarController: NSObject {
             Task { @MainActor in
                 guard self?.isPanelVisible == true else { return }
                 NotificationCenter.default.post(name: .panelWillClose, object: nil)
+                self?.closePopover()
             }
         }
 
@@ -357,6 +369,34 @@ final class StatusBarController: NSObject {
         togglePopoverFromShortcut()
     }
 
+    private func updateStatusItemHover(at point: NSPoint) {
+        guard let button = statusItem?.button,
+              let window = button.window else { return }
+
+        let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let isHovering = buttonRect.contains(point)
+        guard isHovering != isPointerOverStatusItem else { return }
+        isPointerOverStatusItem = isHovering
+
+        guard isHovering, AirclipIdentity.shared.isPaired, !isPanelVisible else { return }
+        openPopover()
+    }
+
+    private func dismissPopoverIfClickedOutside(at point: NSPoint) {
+        guard let panel, isPanelVisible,
+              !panel.frame.contains(point) else { return }
+
+        // A click on the status item is handled by its action, which toggles the panel.
+        if let button = statusItem?.button,
+           let window = button.window {
+            let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
+            guard !buttonRect.contains(point) else { return }
+        }
+
+        NotificationCenter.default.post(name: .panelWillClose, object: nil)
+        closePopover()
+    }
+
     private func togglePopoverFromShortcut() {
         guard AirclipIdentity.shared.isPaired else {
             openMainWindow()
@@ -567,6 +607,7 @@ final class PasteShortcutStore: ObservableObject {
 
 final class GlobalEventMonitor {
     private var monitor: Any?
+    private var localMonitor: Any?
     private let mask: NSEvent.EventTypeMask
     private let handler: (NSEvent?) -> Void
 
@@ -576,11 +617,16 @@ final class GlobalEventMonitor {
     }
 
     func start() {
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [handler] event in
+            handler(event)
+            return event
+        }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
     }
 
     func stop() {
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
     }
 }
 

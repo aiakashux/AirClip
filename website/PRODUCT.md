@@ -14,7 +14,7 @@ Explain Airclip's local clipboard sharing and provide separate Mac and Android b
 
 ## Brand Personality
 
-Simple, quiet, personal. The user selected Dockset as the reference: generous white space, plain sans-serif type, concise copy, and clear downloads. Product spelling is Airclip. Describe the launch only as Beta, without pricing language.
+Bright, airy, polished. The current visual reference is the Cluely landing page: a blue sky and mountain hero, EB Garamond display type, Geist interface type, glossy blue buttons, white sections, and soft blue-gray product panels. Keep Airclip's own identity, product claims, and original assets. Product spelling is Airclip. Describe the launch only as Beta, without pricing language.
 
 ## Anti-references
 
@@ -24,7 +24,8 @@ Avoid information-heavy marketing pages, invented testimonials, unnecessary sect
 
 - Explain the Mac and Android connection immediately.
 - Make both downloads visible together.
-- Use existing Airclip identity and original examples. The revised brief calls for very little fifth-grade copy, visual setup steps, photo/link/text sharing examples, and subtle motion using the Emil design skill.
+- Use existing Airclip identity and original examples. Keep copy concise and preserve clear Mac and Android download paths.
+- Reserve clearly labeled space for future real product screenshots and feature motion; do not imply illustrative placeholders are app screenshots.
 - Disclose actual installation requirements.
 - Keep the website static and deploy to the user's preferred Vercel account.
 

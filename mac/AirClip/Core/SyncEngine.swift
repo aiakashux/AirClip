@@ -35,6 +35,12 @@ private actor InboundClipDecryptor {
     }
 }
 
+enum ManagedDownloadPrunePolicy {
+    static func idsToRemove(trackedIDs: [String], retainedIDs: Set<String>) -> [String] {
+        trackedIDs.filter { !retainedIDs.contains($0) }.sorted()
+    }
+}
+
 @MainActor
 final class DownloadLocationStore: ObservableObject {
     static let shared = DownloadLocationStore()
@@ -165,6 +171,36 @@ final class DownloadLocationStore: ObservableObject {
             bookmarks[id] = bookmark.base64EncodedString()
             UserDefaults.standard.set(bookmarks, forKey: fileBookmarksKey)
         }
+    }
+
+    func pruneDownloads(retaining fileIDs: Set<String>) {
+        var paths = stringDictionary(forKey: filePathsKey)
+        var bookmarks = stringDictionary(forKey: fileBookmarksKey)
+        var transferBookmarks = stringDictionary(forKey: transferFolderBookmarksKey)
+        let trackedIDs = Set(paths.keys).union(bookmarks.keys).union(transferBookmarks.keys)
+
+        for id in ManagedDownloadPrunePolicy.idsToRemove(
+            trackedIDs: Array(trackedIDs),
+            retainedIDs: fileIDs
+        ) {
+            let url = paths[id].map { URL(fileURLWithPath: $0) }
+                ?? bookmarks[id]
+                    .flatMap { Data(base64Encoded: $0) }
+                    .flatMap(Self.restoreURL(from:))
+            if let url {
+                activateTransferFolderScope(for: id)
+                activateSecurityScope(for: url)
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: url.appendingPathExtension("part"))
+            }
+            paths.removeValue(forKey: id)
+            bookmarks.removeValue(forKey: id)
+            transferBookmarks.removeValue(forKey: id)
+        }
+
+        UserDefaults.standard.set(paths, forKey: filePathsKey)
+        UserDefaults.standard.set(bookmarks, forKey: fileBookmarksKey)
+        UserDefaults.standard.set(transferBookmarks, forKey: transferFolderBookmarksKey)
     }
 
     static func uniqueDestination(named originalName: String, in directory: URL, reservedPaths: Set<String> = []) -> URL {
@@ -452,7 +488,8 @@ final class SyncEngine: ObservableObject {
     func clearHistory() {
         let throughMs = Int64(Date().timeIntervalSince1970 * 1000)
         HistoryMutationStore.recordClear(throughMs: throughMs)
-        LocalHistoryStore.shared.clear(throughMs: throughMs)
+        let retainedFileIDs = LocalHistoryStore.shared.clear(throughMs: throughMs)
+        DownloadLocationStore.shared.pruneDownloads(retaining: retainedFileIDs)
         PeerManager.shared.broadcastHistoryClear(throughMs: throughMs)
     }
 
@@ -471,7 +508,8 @@ final class SyncEngine: ObservableObject {
 
     func applyHistoryClear(throughMs: Int64) {
         HistoryMutationStore.recordClear(throughMs: throughMs)
-        LocalHistoryStore.shared.clear(throughMs: throughMs)
+        let retainedFileIDs = LocalHistoryStore.shared.clear(throughMs: throughMs)
+        DownloadLocationStore.shared.pruneDownloads(retaining: retainedFileIDs)
     }
 
     private static func downloadedURL(for file: FileClipMetadata) -> URL? {
