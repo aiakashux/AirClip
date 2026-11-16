@@ -84,6 +84,20 @@ final class CryptoManager {
         return (ciphertext: Data(ct), nonce: sentinel)
     }
 
+    /// History encoding runs off the main actor and must not access cached key state.
+    static func encryptHistoryData(_ data: Data, recipientPublicKeyBase64: String) throws -> (ciphertext: Data, nonce: Data) {
+        guard let recipientRaw = Data(base64Encoded: recipientPublicKeyBase64) else {
+            throw CryptoError.invalidPublicKey
+        }
+        guard let ciphertext = Sodium().box.seal(
+            message: Bytes(data),
+            recipientPublicKey: Bytes(recipientRaw)
+        ) else {
+            throw CryptoError.encryptionFailed
+        }
+        return (Data(ciphertext), Data("sealed-box-no-nonce".utf8))
+    }
+
     // MARK: - Decryption
 
     /// NaCl sealed box open. senderPublicKeyBase64 is unused — sealed box is anonymous.

@@ -48,7 +48,8 @@ extension Color {
     // MARK: Accent — signal only, not decoration
 
     static let accent         = adaptive("#A59DFF", light: "#6740BF")  // foreground / focus
-    static let accentDeep     = Color(hex: "#6740BF")                   // filled controls
+    // Keep the stronger accent adaptive too; fixed deep purple loses contrast on dark surfaces.
+    static let accentDeep     = adaptive("#A59DFF", light: "#6740BF")
     static let primaryButtonFill = Color(hex: "#000000")                // filled primary buttons
 
     static let onDestructive = adaptive("#101113", light: "#FFFFFF")
@@ -146,7 +147,7 @@ extension Font {
 
     // Body
     static let airClipBody       = Font.system(size: 13, weight: .regular,  design: .default)
-    static let airClipBodyMedium = Font.custom("Beary", size: 13)
+    static let airClipBodyMedium = Font.system(size: 13, weight: .medium, design: .default)
 
     // Small
     static let airClipCaption    = Font.system(size: 11, weight: .regular,  design: .default)

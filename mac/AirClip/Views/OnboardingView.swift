@@ -565,7 +565,7 @@ private struct MacSplashButton: View {
                     .frame(width: 20, height: 20, alignment: .center)
 
                 Text(title)
-                    .font(.custom("Beary", size: 18))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(foreground)
                     .lineLimit(1)
                     .offset(y: 1)
@@ -819,7 +819,7 @@ private struct MacCreateModalButton: View {
                 }
 
                 Text(title)
-                    .font(.custom("Beary", size: 18))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(isDisabled ? Color.textSecondary : .white)
                     .lineLimit(1)
                     .offset(y: 1.5)

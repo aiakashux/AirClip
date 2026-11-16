@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -246,7 +247,7 @@ fun DevicesScreen(
                                 isReachable = isReachable,
                                 nowMs = statusClockMs,
                                 isLast = isLast,
-                                onRefresh = viewModel::onReconnectDevice,
+                                onRefresh = { viewModel.onReconnectDevice(device.deviceId) },
                                 onRemove = { viewModel.onRemoveDevice(device.deviceId) },
                             )
                         }
@@ -262,18 +263,34 @@ fun DevicesScreen(
             exit = fadeOut(tween(120)),
         ) {
             Box(Modifier.fillMaxSize()) {
-                AirclipEmptyState(
-                    iconRes = R.drawable.ic_devices_empty_state,
-                    text = "Your space is ready. Connect a device to start syncing.",
-                )
-
-                AddNewDeviceButton(
-                    label = "Add a device",
-                    onClick = { launchPairingScanner() },
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .offset(y = 170.dp),
-                )
+                        .widthIn(max = 340.dp)
+                        .padding(horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_nav_devices_sync_stroke),
+                        contentDescription = null,
+                        tint = if (c.isDark) c.textTertiary else Color(0xFFD0D3DA),
+                        modifier = Modifier.size(68.dp),
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        "Your space is ready. Connect a device to start syncing.",
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        color = if (c.isDark) c.textSecondary else Color(0xFFA0A6B1),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 308.dp),
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    AddNewDeviceButton(
+                        label = "Add a device",
+                        onClick = { launchPairingScanner() },
+                    )
+                }
             }
         }
 
@@ -401,7 +418,7 @@ private fun DevicesPageHeader(
         modifier = modifier
             .fillMaxWidth()
             .background(c.bgBase)
-            .padding(top = statusBarTop)
+            .padding(top = statusBarTop + 4.dp)
             .height(80.dp)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -806,26 +823,25 @@ private fun AddNewDeviceButton(
     Button(
         onClick = onClick,
         modifier = modifier
-            .widthIn(min = 164.dp)
-            .height(44.dp),
+            .height(40.dp),
         shape = RoundedCornerShape(22.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = c.textPrimary,
             contentColor = c.bgBase,
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
         Icon(
             painter = painterResource(R.drawable.ic_pair_qr),
             contentDescription = null,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(8.dp))
         Text(
             text = label,
-            fontSize = 16.sp,
-            lineHeight = 20.sp,
-            fontWeight = FontWeight.Normal,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }

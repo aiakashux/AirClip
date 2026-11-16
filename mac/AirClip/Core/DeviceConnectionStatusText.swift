@@ -19,11 +19,10 @@ enum DeviceConnectionStatusText {
 
 enum HotspotFallbackPolicy {
     static func shouldProbeDefaultGateway(
-        visiblePeerCount: Int,
-        connectedPeerCount: Int,
+        isAndroidPeerConnected: Bool,
         hasPairedAndroidDevice: Bool
     ) -> Bool {
-        visiblePeerCount == 0 && connectedPeerCount == 0 && hasPairedAndroidDevice
+        !isAndroidPeerConnected && hasPairedAndroidDevice
     }
 }
 

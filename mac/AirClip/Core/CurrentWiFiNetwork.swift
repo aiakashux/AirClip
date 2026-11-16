@@ -37,6 +37,19 @@ final class CurrentWiFiNetwork: NSObject, ObservableObject, @preconcurrency CLLo
 
     private let locationManager = CLLocationManager()
 
+    var canRequestLocationPermission: Bool {
+        locationManager.authorizationStatus == .notDetermined
+    }
+
+    var hasLocationPermission: Bool {
+        switch locationManager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            return true
+        default:
+            return false
+        }
+    }
+
     private override init() {
         super.init()
         locationManager.delegate = self

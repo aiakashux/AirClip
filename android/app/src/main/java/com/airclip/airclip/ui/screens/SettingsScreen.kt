@@ -77,7 +77,7 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
 
     val appearanceOptions = listOf("System (Default)", "Light", "Dark")
     val historyOptions = listOf(
-        "1 Day", "3 Days", "7 Days", "15 Days", "Forever",
+        "1 Day", "3 Days", "7 Days", "15 Days", "30 Days", "Forever (500)",
     )
     val syncOptions = listOf("Automatic", "Manual only", "Paused")
 
@@ -114,7 +114,7 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
             SettingsGroup {
                 SettingsSelectableRow(
                     iconRes = R.drawable.ic_settings_clock_02,
-                    title = "Keep History for",
+                    title = "Keep history for",
                     value = historyOptions[uiState.historyDepth.coerceIn(0, historyOptions.lastIndex)],
                     options = historyOptions,
                     onSelect = { label ->
@@ -164,7 +164,7 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
             SettingsGroupDivider()
 
             SettingsGroup {
-                SettingsChoiceRow(
+                SettingsSwitchRow(
                     iconRes = R.drawable.ic_settings_security_lock,
                     title = "Help improve Airclip",
                     value = "Anonymous feature counts help us improve Airclip. Clipboard content is never shared.",
@@ -340,7 +340,7 @@ private fun SettingsHeader(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(c.bgBase)
-            .padding(top = statusBarTop + 20.dp, bottom = 20.dp),
+            .padding(top = statusBarTop + 24.dp, bottom = 20.dp),
     ) {
         Text(
             "Settings",
@@ -434,7 +434,7 @@ private fun SettingsSelectableRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (option == pendingValue) c.accent.copy(alpha = 0.10f)
+                            .background(if (option == pendingValue) c.selectionFill
                                 else if (c.isDark) c.bgElevated else Color.White)
                             .border(1.dp, if (option == pendingValue) c.accent.copy(alpha = 0.6f)
                                 else c.borderSubtle, RoundedCornerShape(16.dp))
@@ -510,7 +510,7 @@ private fun SettingsStaticRow(
 }
 
 @Composable
-private fun SettingsChoiceRow(
+private fun SettingsSwitchRow(
     iconRes: Int,
     title: String,
     value: String,
@@ -518,8 +518,6 @@ private fun SettingsChoiceRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val c = LocalAirclipColors.current
-    var expanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -531,41 +529,10 @@ private fun SettingsChoiceRow(
             Text(value, color = c.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
         }
         Spacer(Modifier.width(8.dp))
-        Box {
-            Row(
-                modifier = Modifier
-                    .clip(shape)
-                    .clickable(role = Role.Button) { expanded = true }
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    if (checked) "Allowed" else "Not allowed",
-                    color = c.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-                Icon(
-                    painter = painterResource(R.drawable.ic_settings_arrow_down_01),
-                    contentDescription = null,
-                    tint = c.textSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DropdownMenuItem(
-                    text = { Text("Allow") },
-                    onClick = { expanded = false; onCheckedChange(true) },
-                    trailingIcon = if (checked) {{ Icon(Icons.Outlined.Check, null) }} else null,
-                )
-                DropdownMenuItem(
-                    text = { Text("Don't allow") },
-                    onClick = { expanded = false; onCheckedChange(false) },
-                    trailingIcon = if (!checked) {{ Icon(Icons.Outlined.Check, null) }} else null,
-                )
-            }
-        }
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 

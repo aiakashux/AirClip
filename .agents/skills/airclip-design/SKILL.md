@@ -98,14 +98,14 @@ static let borderFocus_light     = Color(black: 0, opacity: 0.25)
 
 ## 2. Typography
 
-**SF Pro exclusively.** No custom fonts. No Google Fonts.
+**Use each platform's system sans font for functional UI.** macOS uses the system font (SF Pro); Android uses `FontFamily.SansSerif`. Beary is the sole custom typeface and is reserved for brand display text and prominent screen or section headings. Do not use Beary for body text, controls, buttons, labels, or helper text. No Google Fonts.
 
 ```swift
 extension Font {
     // Display
-    static let airClipLargeTitle = Font.system(size: 26, weight: .bold,     design: .default)
-    static let airClipTitle1     = Font.system(size: 20, weight: .semibold, design: .default)
-    static let airClipTitle2     = Font.system(size: 17, weight: .semibold, design: .default)
+    static let airClipLargeTitle = Font.custom("Beary", size: 26)
+    static let airClipTitle1     = Font.custom("Beary", size: 20)
+    static let airClipTitle2     = Font.custom("Beary", size: 17)
 
     // Body
     static let airClipBody       = Font.system(size: 13, weight: .regular,  design: .default)

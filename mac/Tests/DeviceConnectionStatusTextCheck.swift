@@ -10,19 +10,20 @@ struct DeviceConnectionStatusTextCheck {
         precondition(DeviceConnectionStatusText.offlineDevice(lastSeen: nil) == "Offline")
 
         precondition(HotspotFallbackPolicy.shouldProbeDefaultGateway(
-            visiblePeerCount: 0,
-            connectedPeerCount: 0,
+            isAndroidPeerConnected: false,
+            hasPairedAndroidDevice: true
+        ))
+        precondition(HotspotFallbackPolicy.shouldProbeDefaultGateway(
+            isAndroidPeerConnected: false,
             hasPairedAndroidDevice: true
         ))
         precondition(!HotspotFallbackPolicy.shouldProbeDefaultGateway(
-            visiblePeerCount: 1,
-            connectedPeerCount: 0,
+            isAndroidPeerConnected: true,
             hasPairedAndroidDevice: true
         ))
         precondition(!HotspotFallbackPolicy.shouldProbeDefaultGateway(
-            visiblePeerCount: 0,
-            connectedPeerCount: 1,
-            hasPairedAndroidDevice: true
+            isAndroidPeerConnected: false,
+            hasPairedAndroidDevice: false
         ))
 
         precondition(WiFiMismatchGuidance.message(

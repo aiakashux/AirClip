@@ -77,7 +77,7 @@ enum HistoryMutationStore {
 }
 
 enum HistoryRetentionPolicy {
-    static let labels = ["1 day", "3 days", "7 days", "15 days", "30 days", "No time limit (500)"]
+    static let labels = ["1 Day", "3 Days", "7 Days", "15 Days", "30 Days", "Forever (500)"]
     static let days = [1, 3, 7, 15, 30, 0]
     static let maxItems = 500
     private static let currentVersion = 3
@@ -255,34 +255,91 @@ enum ClipboardSchemaV3: VersionedSchema {
             }
         }
 
-        func hasSameContent(as other: ClipboardItem) -> Bool {
-            guard clipType.clipboardKind == other.clipType.clipboardKind else { return false }
-            switch clipType.clipboardKind {
-            case .image:
-                return imageData == other.imageData
+    }
+}
+
+enum ClipboardSchemaV4: VersionedSchema {
+    static var versionIdentifier: Schema.Version { .init(4, 0, 0) }
+    static var models: [any PersistentModel.Type] { [ClipboardItem.self] }
+
+    @Model
+    final class ClipboardItem {
+        var id: UUID
+        var text: String
+        var kindRaw: String
+        var imageData: Data?
+        var fileMetadataData: Data?
+        var sourceAppName: String?
+        var receivedAt: Date
+        var fromDeviceId: String
+        var isLocal: Bool
+        var isSaved: Bool = false
+
+        init(
+            id: UUID = UUID(), text: String, kindRaw: String = ClipType.text.rawValue,
+            imageData: Data? = nil, fileMetadataData: Data? = nil, sourceAppName: String? = nil,
+            receivedAt: Date = Date(), fromDeviceId: String, isLocal: Bool, isSaved: Bool = false
+        ) {
+            self.id = id
+            self.text = text
+            self.kindRaw = kindRaw
+            self.imageData = imageData
+            self.fileMetadataData = fileMetadataData
+            self.sourceAppName = sourceAppName
+            self.receivedAt = receivedAt
+            self.fromDeviceId = fromDeviceId
+            self.isLocal = isLocal
+            self.isSaved = isSaved
+        }
+
+        var clipType: ClipType {
+            let storedType = ClipType(rawValue: kindRaw) ?? ClipType.detect(text)
+            return storedType == .email ? .text : storedType
+        }
+
+        var displayType: ClipType {
+            fileMetadata?.isImage == true ? .image : clipType
+        }
+
+        var fileMetadata: FileClipMetadata? {
+            fileMetadataData.flatMap { try? JSONDecoder().decode(FileClipMetadata.self, from: $0) }
+        }
+
+        var clipboardPacket: ClipboardPacket {
+            ClipboardPacket(
+                kind: clipType.clipboardKind,
+                text: text,
+                imageData: imageData,
+                file: fileMetadata,
+                sourceAppName: sourceAppName
+            )
+        }
+
+        func hasSameContent(as packet: ClipboardPacket, imageData packetImageData: Data?) -> Bool {
+            guard clipType.clipboardKind == packet.kind else { return false }
+            switch packet.kind {
+            case .image: return imageData == packetImageData
             case .file:
-                if let fileMetadata, let otherMetadata = other.fileMetadata {
-                    return fileMetadata.hasSameContent(as: otherMetadata)
-                }
-                return text == other.text
-            default:
-                return text == other.text
+                if let fileMetadata, let file = packet.file { return fileMetadata.hasSameContent(as: file) }
+                return text == packet.text
+            default: return text == packet.text
             }
         }
     }
 }
 
 enum ClipboardMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [ClipboardSchemaV1.self, ClipboardSchemaV2.self, ClipboardSchemaV3.self] }
+    static var schemas: [any VersionedSchema.Type] { [ClipboardSchemaV1.self, ClipboardSchemaV2.self, ClipboardSchemaV3.self, ClipboardSchemaV4.self] }
     static var stages: [MigrationStage] {
         [
             .lightweight(fromVersion: ClipboardSchemaV1.self, toVersion: ClipboardSchemaV2.self),
-            .lightweight(fromVersion: ClipboardSchemaV2.self, toVersion: ClipboardSchemaV3.self)
+            .lightweight(fromVersion: ClipboardSchemaV2.self, toVersion: ClipboardSchemaV3.self),
+            .lightweight(fromVersion: ClipboardSchemaV3.self, toVersion: ClipboardSchemaV4.self)
         ]
     }
 }
 
-typealias ClipboardItem = ClipboardSchemaV3.ClipboardItem
+typealias ClipboardItem = ClipboardSchemaV4.ClipboardItem
 
 @MainActor
 final class LocalHistoryStore {
@@ -293,11 +350,10 @@ final class LocalHistoryStore {
 
     private init() {
         container = Self.makeContainer() ?? Self.makeInMemoryContainer()
-        collapsePersistedDuplicates()
     }
 
     private static func makeContainer() -> ModelContainer? {
-        let schema = Schema(versionedSchema: ClipboardSchemaV3.self)
+        let schema = Schema(versionedSchema: ClipboardSchemaV4.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
             return try ModelContainer(
@@ -313,7 +369,7 @@ final class LocalHistoryStore {
     }
 
     private static func makeInMemoryContainer() -> ModelContainer {
-        let schema = Schema(versionedSchema: ClipboardSchemaV3.self)
+        let schema = Schema(versionedSchema: ClipboardSchemaV4.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         return try! ModelContainer(
             for: schema,
@@ -370,6 +426,7 @@ final class LocalHistoryStore {
             kindRaw: packet.kind.rawValue,
             imageData: packet.imageData,
             fileMetadataData: packet.file.flatMap { try? JSONEncoder().encode($0) },
+            sourceAppName: packet.sourceAppName,
             receivedAt: receivedAt,
             fromDeviceId: fromDeviceId,
             isLocal: isLocal,
@@ -397,6 +454,16 @@ final class LocalHistoryStore {
             timestampMs: timestampMs
         ) else { return }
         let resolvedID = UUID(uuidString: messageId)
+        if let resolvedID {
+            let sameID = FetchDescriptor<ClipboardItem>(predicate: #Predicate { $0.id == resolvedID })
+            if let existing = (try? ctx.fetch(sameID))?.first,
+               abs(existing.receivedAt.timeIntervalSince(receivedAt)) < 0.001,
+               existing.fromDeviceId == fromDeviceId,
+               existing.clipType.clipboardKind == packet.kind,
+               (packet.kind != .image || existing.imageData != nil) {
+                return
+            }
+        }
         let matches = matchingItems(for: packet, id: resolvedID, in: ctx)
         if let existing = matches.max(by: { $0.receivedAt < $1.receivedAt }) {
             // Reconnecting peers resend their entire history. An identical clip
@@ -432,6 +499,7 @@ final class LocalHistoryStore {
             kindRaw: packet.kind.rawValue,
             imageData: packet.imageData,
             fileMetadataData: packet.file.flatMap { try? JSONEncoder().encode($0) },
+            sourceAppName: packet.sourceAppName,
             receivedAt: receivedAt,
             fromDeviceId: fromDeviceId,
             isLocal: fromDeviceId == AirclipIdentity.shared.deviceId
@@ -521,26 +589,6 @@ final class LocalHistoryStore {
         } ?? []
     }
 
-    private func collapsePersistedDuplicates() {
-        let ctx = container.mainContext
-        let descriptor = FetchDescriptor<ClipboardItem>(
-            sortBy: [SortDescriptor(\.receivedAt, order: .reverse)]
-        )
-        guard let items = try? ctx.fetch(descriptor) else { return }
-        var canonical: [ClipboardItem] = []
-        for item in items {
-            if let existing = canonical.first(where: {
-                $0.id == item.id || $0.hasSameContent(as: item)
-            }) {
-                absorbStoredDetails(from: item, into: existing)
-                ctx.delete(item)
-            } else {
-                canonical.append(item)
-            }
-        }
-        try? ctx.save()
-    }
-
     private func collapse(_ matches: [ClipboardItem], keeping keeper: ClipboardItem, in ctx: ModelContext) {
         for duplicate in matches where duplicate !== keeper {
             absorbStoredDetails(from: duplicate, into: keeper)
@@ -577,6 +625,7 @@ final class LocalHistoryStore {
         item.kindRaw = packet.kind.rawValue
         item.imageData = packet.imageData ?? item.imageData
         item.fileMetadataData = packet.file.flatMap { try? JSONEncoder().encode($0) } ?? item.fileMetadataData
+        if let sourceAppName = packet.sourceAppName { item.sourceAppName = sourceAppName }
         item.receivedAt = receivedAt
         item.fromDeviceId = fromDeviceId
         item.isLocal = isLocal

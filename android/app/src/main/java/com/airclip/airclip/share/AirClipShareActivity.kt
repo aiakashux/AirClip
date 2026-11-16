@@ -38,6 +38,27 @@ import java.util.Locale
 
 private const val MAX_TEXT_BYTES = 256 * 1024
 
+internal fun readAtMost(input: InputStream, limit: Int): ByteArray {
+    require(limit >= 0)
+    val output = ByteArrayOutputStream(minOf(limit, 8 * 1024))
+    val buffer = ByteArray(8 * 1024)
+    var remaining = limit
+    while (remaining > 0) {
+        val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+        if (count < 0) break
+        if (count == 0) {
+            val next = input.read()
+            if (next < 0) break
+            output.write(next)
+            remaining--
+            continue
+        }
+        output.write(buffer, 0, count)
+        remaining -= count
+    }
+    return output.toByteArray()
+}
+
 class AirclipShareActivity : Activity() {
     private val scope = CoroutineScope(Dispatchers.IO)
 
@@ -61,6 +82,7 @@ class AirclipShareActivity : Activity() {
 
         val sharedUris = streamUris(intent)
         val sharedItems = extractSharedItems(intent, sharedUris)
+        val sourceAppName = sharedFromAppName(this, referrer)
         if (sharedItems.isEmpty()) {
             return ShareResult(
                 if (sharedUris.isEmpty()) {
@@ -76,14 +98,15 @@ class AirclipShareActivity : Activity() {
 
         val sharedCount = dispatchShareBatch(sharedItems) { item ->
             when (item) {
-                is SharedItem.Image -> SyncEngine.sendImageClipAndWait(item.label, item.imageDataBase64)
-                is SharedItem.Text -> SyncEngine.sendClipAndWait(item.text)
-                is SharedItem.File -> SyncEngine.sendFileClipAndWait(item.metadata, item.path)
+                is SharedItem.Image -> SyncEngine.sendImageClipAndWait(item.label, item.imageDataBase64, sourceAppName)
+                is SharedItem.Text -> SyncEngine.sendClipAndWait(item.text, sourceAppName, explicitShare = true)
+                is SharedItem.File -> SyncEngine.sendFileClipAndWait(item.metadata, item.path, sourceAppName)
             }
         }
         if (sharedCount == 0) return ShareResult("Airclip could not finish sharing these items.")
+        val destination = AirclipIdentity.spaceName.ifBlank { "your space" }
         return ShareResult(
-            if (sharedCount == 1) "Shared to Airclip" else "Shared $sharedCount items to Airclip"
+            if (sharedCount == 1) "Added to $destination" else "Added $sharedCount items to $destination"
         )
     }
 
@@ -128,8 +151,7 @@ class AirclipShareActivity : Activity() {
 
     private fun textItem(uri: Uri): SharedItem.Text? {
         val bytes = contentResolver.openInputStream(uri)?.use { stream ->
-            val raw = stream.readBytes()
-            if (raw.size > MAX_TEXT_BYTES) raw.copyOf(MAX_TEXT_BYTES) else raw
+            readAtMost(stream, MAX_TEXT_BYTES)
         } ?: return null
         val text = bytes.toString(Charsets.UTF_8).trim()
         return text.takeIf { it.isNotEmpty() }?.let { SharedItem.Text(it) }

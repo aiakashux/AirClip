@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import QuickLookThumbnailing
 import AVFoundation
+import ImageIO
 
 enum ClipboardKind: String, Codable, CaseIterable {
     case url, color, email, image, file, text
@@ -111,15 +112,24 @@ struct ClipboardPacket: Codable, Hashable {
     var text: String
     var imageDataBase64: String?
     var file: FileClipMetadata?
+    var sourceAppName: String?
 
-    init(kind: ClipboardKind, text: String, imageData: Data? = nil, file: FileClipMetadata? = nil) {
+    init(
+        kind: ClipboardKind,
+        text: String,
+        imageData: Data? = nil,
+        file: FileClipMetadata? = nil,
+        sourceAppName: String? = nil
+    ) {
         self.kindRaw = kind.rawValue
         self.text = text
         // Stored and received images are commonly PNG already. Re-encoding them
         // on the main actor for every history sync blocks scrolling and clicks.
-        let wireImageData = imageData.flatMap { Self.isPNG($0) ? $0 : (Self.pngData(from: $0) ?? $0) }
+        let wireImageData = imageData.flatMap { Self.isPNG($0) || Self.isJPEG($0) ? $0 : (Self.pngData(from: $0) ?? $0) }
         self.imageDataBase64 = wireImageData?.base64EncodedString()
         self.file = file
+        let cleanedSourceAppName = sourceAppName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.sourceAppName = cleanedSourceAppName.isEmpty ? nil : cleanedSourceAppName
     }
 
     var kind: ClipboardKind {
@@ -177,16 +187,22 @@ struct ClipboardPacket: Codable, Hashable {
     }
 
     private static func pngData(from data: Data) -> Data? {
-        guard
-            let image = NSImage(data: data),
-            let tiff = image.tiffRepresentation,
-            let bitmap = NSBitmapImageRep(data: tiff)
-        else { return nil }
-        return bitmap.representation(using: .png, properties: [:])
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
     }
 
     private static func isPNG(_ data: Data) -> Bool {
         data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    }
+
+    private static func isJPEG(_ data: Data) -> Bool {
+        data.starts(with: [0xFF, 0xD8, 0xFF])
     }
 }
 
@@ -518,7 +534,6 @@ enum ClipType: String, Codable, CaseIterable {
         if isImageLike(t) { return .image }
         if t.hasPrefix("http://") || t.hasPrefix("https://") { return .url }
         if isColorHex(t) || isColorRGB(t) { return .color }
-        if isEmail(t) { return .email }
         return .text
     }
 
@@ -552,12 +567,6 @@ enum ClipType: String, Codable, CaseIterable {
             .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         return values.count == (t.hasPrefix("rgba") ? 4 : 3)
             && values.prefix(3).allSatisfy { (0...255).contains($0) }
-    }
-
-    private static func isEmail(_ t: String) -> Bool {
-        let parts = t.split(separator: "@")
-        guard parts.count == 2, let domain = parts.last else { return false }
-        return domain.contains(".") && !t.contains(" ") && t.count <= 254
     }
 
 }

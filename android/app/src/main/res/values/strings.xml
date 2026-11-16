@@ -2,7 +2,9 @@
     <string name="app_name">Airclip</string>
     <string name="widget_description">Airclip clipboard sync status and quick actions</string>
     <string name="sync_notification_channel">Clipboard sync</string>
-    <string name="sync_notification_channel_description">Keeps Airclip available to sync in the background</string>
-    <string name="sync_notification_title">Clipboard sync is on</string>
-    <string name="sync_notification_text">Airclip is ready on your local network</string>
+    <string name="sync_notification_channel_description">Keeps Airclip clipboard sync available in the background</string>
+    <string name="sync_notification_title">Airclip sync</string>
+    <string name="sync_notification_waiting">Waiting for paired devices</string>
+    <string name="sync_notification_connected_one">Connected to 1 device</string>
+    <string name="sync_notification_connected_many">Connected to %1$d devices</string>
 </resources>

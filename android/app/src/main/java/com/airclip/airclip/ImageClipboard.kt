@@ -32,7 +32,9 @@ object ImageClipboard {
         if (record.kind != ClipKind.IMAGE.name || record.imageDataBase64 == null) return record
         val bytes = runCatching { Base64.decode(record.imageDataBase64, Base64.DEFAULT) }.getOrNull()
             ?: return record
-        if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return record
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return record
 
         return runCatching {
             val directory = persistedDirectory(context)
@@ -48,9 +50,14 @@ object ImageClipboard {
         }.getOrDefault(record)
     }
 
-    fun withInlineData(context: Context, record: ClipItemRecord): ClipItemRecord {
-        if (record.imageDataBase64 != null || record.kind != ClipKind.IMAGE.name) return record
-        val bytes = persistedFile(context, record.imageFileName)?.readBytes() ?: return record
+    fun withInlineData(context: Context, record: ClipItemRecord): ClipItemRecord? {
+        if (record.kind != ClipKind.IMAGE.name) return record
+        record.imageDataBase64?.let { encoded ->
+            return record.takeIf { encoded.length <= (HistoryTransferPolicy.MAX_INLINE_IMAGE_BYTES * 4 / 3 + 4) }
+        }
+        val file = persistedFile(context, record.imageFileName) ?: return null
+        if (!HistoryTransferPolicy.canInlineImage(file.length())) return null
+        val bytes = file.readBytes()
         return record.copy(imageDataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
@@ -59,7 +66,9 @@ object ImageClipboard {
             ?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
             ?: persistedFile(context, record.imageFileName)?.readBytes()
             ?: return false
-        if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
 
         val directory = File(context.cacheDir, "shared_images").apply { mkdirs() }
         val file = File(directory, "${Hash.sha256Hex(record.messageId)}.png")

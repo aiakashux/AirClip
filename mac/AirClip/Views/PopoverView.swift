@@ -17,10 +17,7 @@ private enum PopoverMetrics {
     static let footerTopPadding: CGFloat = 8
     static let footerHeight: CGFloat = 36
     static let emptyHeight: CGFloat = 132
-    static let toastTopPadding: CGFloat = 8
     static let dismissDelay: Double = 0.24
-    static let copyExitDelay: Double = 0.65
-    static let copyCloseDelay: Double = 0.82
 }
 
 struct PopoverView: View {
@@ -29,7 +26,6 @@ struct PopoverView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var showToast = false
     @State private var isExiting = false
     @State private var isContentVisible = false
     @State private var animationSession = 0
@@ -65,11 +61,6 @@ struct PopoverView: View {
             .scaleEffect(contentIsVisible ? 1 : 0.965, anchor: .top)
             .opacity(contentIsVisible ? 1 : 0)
 
-            if showToast {
-                toastView
-                    .padding(.top, PopoverMetrics.toastTopPadding)
-                    .zIndex(10)
-            }
         }
         .frame(width: PopoverMetrics.width)
         .background(Color.clear)
@@ -95,7 +86,6 @@ struct PopoverView: View {
             copyFlowSession &+= 1
             isExiting = false
             isContentVisible = false
-            showToast = false
             keyboardSelection = 0
             knownItemIDs = Set(allItems.map(\.id))
             animateRemoteInsertion = false
@@ -224,31 +214,6 @@ struct PopoverView: View {
         Color.bgElevated
     }
 
-    // MARK: - Toast
-
-    private var toastView: some View {
-        HStack(spacing: 5) {
-            AirclipIcon(.tick, size: 11)
-                .foregroundColor(.encryptedGreen)
-            Text("Copied to clipboard")
-                .font(.airClipCaption)
-                .foregroundColor(.textSecondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(Color.bgFloating)
-                .overlay(Capsule().strokeBorder(Color.borderSubtle, lineWidth: 0.5))
-        )
-        .shadow(color: .black.opacity(0.10), radius: 6, x: 0, y: 2)
-        .allowsHitTesting(false)
-        .transition(.asymmetric(
-            insertion: .offset(y: -4).combined(with: .opacity),
-            removal: .opacity
-        ))
-    }
-
     // MARK: - Actions
 
     /// Animate cards out, optionally run an action, then close the panel.
@@ -294,34 +259,15 @@ struct PopoverView: View {
             ClipboardCapture.write(item.clipboardPacket, to: NSPasteboard.general)
         }
 
-        withAnimation(
-            reduceMotion
-                ? .easeOut(duration: 0.01)
-                : .timingCurve(0.25, 0.46, 0.45, 0.94, duration: Duration.micro)
-        ) {
-            showToast = true
+        StatusBarController.shared.showCopyConfirmation()
+        withAnimation(contentAnimation) {
+            isContentVisible = false
+            isExiting = true
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.01 : PopoverMetrics.copyExitDelay)) {
-            guard activeCopyFlow == copyFlowSession else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
-                showToast = false
-            }
-            withAnimation(contentAnimation) {
-                isContentVisible = false
-                isExiting = true
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.02 : PopoverMetrics.copyCloseDelay)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.01 : PopoverMetrics.dismissDelay)) {
             guard activeCopyFlow == copyFlowSession else { return }
             StatusBarController.shared.closePopover()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                guard activeCopyFlow == copyFlowSession else { return }
-                showToast = false
-                isContentVisible = false
-                isExiting = false
-            }
         }
     }
 
@@ -831,7 +777,7 @@ private struct ClipCard: View {
 
     private var relativeTime: String {
         let diff = Int(Date().timeIntervalSince(item.receivedAt))
-        if diff < 60 { return "\(max(diff, 1))s ago" }
+        if diff < 60 { return "Just now" }
         let mins = diff / 60
         if mins < 60 { return "\(mins)m ago" }
         let hours = mins / 60

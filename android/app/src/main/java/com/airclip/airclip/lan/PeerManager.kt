@@ -94,6 +94,9 @@ object PeerManager {
     /** Callback invoked after a peer becomes the active authenticated connection. Set by SyncEngine. */
     var onPeerRegistered: ((Peer) -> Unit)? = null
 
+    /** Invoked only when an authenticated peer connection was actually removed. */
+    var onAuthenticatedPeerDisconnected: ((deviceId: String) -> Unit)? = null
+
     /** Callback invoked when another paired device removes this device from the space. */
     var onRemovedFromNetwork: (() -> Unit)? = null
 
@@ -158,6 +161,7 @@ object PeerManager {
         if (removed != null) {
             updateConnectedCount()
             Log.d(TAG, "Peer disconnected: ${deviceId.take(8)} remaining=${peers.size}")
+            onAuthenticatedPeerDisconnected?.invoke(deviceId)
         }
     }
 

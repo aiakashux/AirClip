@@ -104,6 +104,10 @@ object LanServer {
         }
 
         override fun onMessage(conn: WebSocket, message: String) {
+            if (!com.airclip.airclip.HistoryTransferPolicy.canParseMessage(message.length)) {
+                Log.w(TAG, "Ignoring oversized peer message (${message.length} chars)")
+                return
+            }
             val authenticated = connToPeer[conn]
             if (authenticated == null) {
                 handleInitial(conn, message)

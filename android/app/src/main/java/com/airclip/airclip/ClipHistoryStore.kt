@@ -116,12 +116,6 @@ fun detectClipKind(text: String): ClipKind {
     val t = text.trim()
     if (t.startsWith("http://") || t.startsWith("https://")) return ClipKind.URL
     if (parseClipboardColor(t) != null) return ClipKind.COLOR
-    if (t.count { it == '@' } == 1) {
-        val parts = t.split("@")
-        if (parts.size == 2 && parts[1].contains('.') && !t.contains(' ') && t.length <= 254) {
-            return ClipKind.EMAIL
-        }
-    }
     val imageExts = listOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff")
     val ext = t.substringAfterLast('.', missingDelimiterValue = "").lowercase()
     if (ext in imageExts || t.startsWith("data:image/")) return ClipKind.IMAGE
@@ -212,6 +206,7 @@ data class ClipItemRecord(
     val file: FileClipMetadata? = null,
     val sourceFilePath: String? = null,
     val downloadedFilePath: String? = null,
+    val sourceAppName: String? = null,
     val isSaved: Boolean = false,
 ) {
     val displayText: String
@@ -232,27 +227,49 @@ object ClipHistoryStore {
     const val MAX_ITEMS = 500
     internal const val RECONCILIATION_WINDOW_MS = 2_000L
     internal const val MAX_PERSISTED_TEXT_CHARS = 16_384
-    internal const val MAX_HISTORY_JSON_CHARS = 8_000_000
+    internal const val MAX_HISTORY_JSON_CHARS = 16_000_000
 
     internal fun deduplicate(items: List<ClipItemRecord>): List<ClipItemRecord> {
         val deduplicated = mutableListOf<ClipItemRecord>()
+        val byMessageId = HashMap<String, Int>()
+        val byContent = HashMap<Pair<String, String>, Int>()
+        val fileIndexes = mutableListOf<Int>()
+
+        fun index(record: ClipItemRecord, position: Int) {
+            byMessageId[record.messageId] = position
+            if (record.kind == ClipKind.FILE.name) fileIndexes += position
+            else byContent[record.kind to record.cipherHash] = position
+        }
+
         for (record in items) {
-            val existingIndex = deduplicated.indexOfFirst { it.hasSameContentAs(record) }
-            if (existingIndex < 0) {
+            val existingIndex = byMessageId[record.messageId]
+                ?: if (record.kind == ClipKind.FILE.name) {
+                    fileIndexes.firstOrNull { deduplicated[it].hasSameContentAs(record) }
+                } else {
+                    byContent[record.kind to record.cipherHash]
+                }
+            if (existingIndex == null) {
+                index(record, deduplicated.size)
                 deduplicated += record
             } else {
                 val existing = deduplicated[existingIndex]
                 val newest = if (record.timestampMs >= existing.timestampMs) record else existing
                 val older = if (newest === record) existing else record
-                deduplicated[existingIndex] = newest.copy(
+                val merged = newest.copy(
                     isSaved = existing.isSaved || record.isSaved,
                     contentText = newest.contentText ?: older.contentText,
                     imageDataBase64 = newest.imageDataBase64 ?: older.imageDataBase64,
                     imageFileName = newest.imageFileName ?: older.imageFileName,
                     file = newest.file ?: older.file,
+                    sourceAppName = newest.sourceAppName ?: older.sourceAppName,
                     sourceFilePath = newest.sourceFilePath ?: older.sourceFilePath,
                     downloadedFilePath = newest.downloadedFilePath ?: older.downloadedFilePath,
                 )
+                byMessageId.remove(existing.messageId)
+                if (existing.kind == ClipKind.FILE.name) fileIndexes.remove(existingIndex)
+                else byContent.remove(existing.kind to existing.cipherHash)
+                deduplicated[existingIndex] = merged
+                index(merged, existingIndex)
             }
         }
         return deduplicated
@@ -314,26 +331,27 @@ object ClipHistoryStore {
 
     /**
      * Load persisted items from disk, pruned by age and count.
-     * Returns empty list on first run, parse error, or if all items have expired.
+     * Returns empty on first run or after expiry. A corrupt/oversized stored value
+     * is reported to the caller without deleting the user's history.
      */
     suspend fun load(context: Context): List<ClipItemRecord> {
         val prefs = context.clipHistoryDataStore.data.firstOrNull() ?: return emptyList()
         val json  = prefs[KEY_HISTORY] ?: return emptyList()
         if (json.length > MAX_HISTORY_JSON_CHARS) {
-            context.clipHistoryDataStore.edit { it.remove(KEY_HISTORY) }
-            return emptyList()
+            throw IllegalStateException("Persisted history exceeds the safe read limit; keeping it intact")
         }
         val raw   = try {
             gson.fromJson<List<ClipItemRecord>>(json, listType) ?: emptyList()
-        } catch (_: Exception) {
-            emptyList()
+        } catch (error: Exception) {
+            throw IllegalStateException("Could not parse persisted history; keeping it intact", error)
         }
-        val loaded = runCatching {
+        val loaded = try {
             prepareForStorage(prune(deduplicate(raw.mapNotNull(::sanitize).filter {
                 HistoryMutationStore.accepts(context, it)
             })))
-        }.getOrDefault(emptyList())
-        ImageClipboard.prunePersisted(context, loaded)
+        } catch (error: Exception) {
+            throw IllegalStateException("Could not prepare persisted history; keeping it intact", error)
+        }
         return loaded
     }
 
@@ -363,6 +381,12 @@ object ClipHistoryStore {
                         }
                 )
             )
+            if (merged == existing) {
+                if (persistedNewItems.any { newItem ->
+                        newItem.imageFileName != null && existing.none { it.imageFileName == newItem.imageFileName }
+                    }) ImageClipboard.prunePersisted(context, existing)
+                return@withLock existing
+            }
             context.clipHistoryDataStore.edit { prefs ->
                 prefs[KEY_HISTORY] = gson.toJson(merged)
             }

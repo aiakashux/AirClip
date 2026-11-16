@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import com.airclip.airclip.crypto.KeyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -31,6 +32,7 @@ private const val NOTIFICATION_ID = 1
  */
 class SyncService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var peerCountJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -39,7 +41,7 @@ class SyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(NOTIFICATION_ID, buildNotification(connectedDeviceCount = 0))
         Prefs.init(applicationContext)
         scope.launch {
             AirclipIdentity.loadFromDisk(applicationContext)
@@ -58,6 +60,10 @@ class SyncService : Service() {
                 .build()
             SyncEngine.init(applicationContext, keyManager, client)
             SyncEngine.connect()
+            peerCountJob?.cancel()
+            peerCountJob = scope.launch {
+                SyncEngine.connectedPeerCount.collect(::updateNotification)
+            }
             Log.d(TAG, "SyncService started — LAN sync active")
         }
         return START_STICKY
@@ -87,9 +93,9 @@ class SyncService : Service() {
         }
     }
 
-    private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(connectedDeviceCount: Int) = NotificationCompat.Builder(this, CHANNEL_ID)
         .setContentTitle(getString(R.string.sync_notification_title))
-        .setContentText(getString(R.string.sync_notification_text))
+        .setContentText(notificationStatus(connectedDeviceCount))
         .setSmallIcon(R.drawable.ic_notification_airclip)
         .setColor(getColor(R.color.airclip_brand))
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -104,6 +110,17 @@ class SyncService : Service() {
             )
         )
         .build()
+
+    private fun notificationStatus(connectedDeviceCount: Int): String = when (connectedDeviceCount) {
+        0 -> getString(R.string.sync_notification_waiting)
+        1 -> getString(R.string.sync_notification_connected_one)
+        else -> getString(R.string.sync_notification_connected_many, connectedDeviceCount)
+    }
+
+    private fun updateNotification(connectedDeviceCount: Int) {
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(connectedDeviceCount))
+    }
 
     companion object {
         fun start(context: Context) {

@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import AppKit
+import AVKit
 import Quartz
 import QuickLookUI
 import Carbon
@@ -70,6 +71,57 @@ private struct EmbeddedFileQuickLookPreview: NSViewRepresentable {
     }
 }
 
+private struct EmbeddedVideoPreview: NSViewRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView(frame: .zero)
+        view.controlsStyle = .floating
+        view.videoGravity = .resizeAspect
+        view.wantsLayer = true
+        view.layer?.cornerRadius = MainWindowLayout.filePreviewCornerRadius
+        view.layer?.cornerCurve = .continuous
+        view.layer?.masksToBounds = true
+        context.coordinator.setURL(url, on: view)
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        context.coordinator.setURL(url, on: view)
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: Coordinator) {
+        coordinator.stop(view: view)
+    }
+
+    final class Coordinator {
+        private var activeURL: URL?
+        private var hasSecurityScopedAccess = false
+
+        func setURL(_ url: URL, on view: AVPlayerView) {
+            let standardizedURL = url.standardizedFileURL
+            guard activeURL != standardizedURL else { return }
+
+            stop(view: view)
+            hasSecurityScopedAccess = standardizedURL.startAccessingSecurityScopedResource()
+            activeURL = standardizedURL
+            view.player = AVPlayer(url: standardizedURL)
+        }
+
+        func stop(view: AVPlayerView) {
+            view.player?.pause()
+            view.player = nil
+            if hasSecurityScopedAccess, let activeURL {
+                activeURL.stopAccessingSecurityScopedResource()
+            }
+            activeURL = nil
+            hasSecurityScopedAccess = false
+        }
+    }
+}
+
 private final class QuickLookImagePreviewer: NSObject, QLPreviewPanelDataSource {
     static let shared = QuickLookImagePreviewer()
     private var previewURL: URL?
@@ -129,9 +181,8 @@ private enum MainWindowLayout {
     static let searchBarContentHorizontalInset: CGFloat = 16
     static let listHeaderHorizontalInset: CGFloat = 24
     static let listRowHorizontalInset: CGFloat = 16
-    static let listSearchHeight: CGFloat = 60
+    static let listSearchHeight: CGFloat = 68
     static let filterRowTopGap: CGFloat = 8
-    static let filterScrollTargetSize: CGFloat = 40
     static let previewMinWidth: CGFloat = 240
     static let navIconSize: CGFloat = 20
     static let navItemPadding: CGFloat = 10
@@ -147,6 +198,7 @@ private enum MainWindowLayout {
     static let rowIconWidth: CGFloat = 16
     static let actionBarWidth: CGFloat = 148
     static let actionBarHeight: CGFloat = 44
+    static let filePreviewCornerRadius: CGFloat = 12
     static let previewTopInset: CGFloat = 32
     static let previewLeadingInset: CGFloat = 32
     static let previewTrailingInset: CGFloat = 32
@@ -181,8 +233,6 @@ private enum MainWindowLayout {
     static let colorBadgeForeground = Color.textSecondary
     static let badgeBorder = Color(hex: "#808080").opacity(0.2)
     static let codeTitleText = Color.textSubtle
-    static let searchBackground = MainWindowPalette.searchIdleFill
-    static let searchBorder = MainWindowPalette.searchIdleBorder
     static let sectionHeaderText = MainWindowPalette.sectionHeaderText
     static let listTitleText = MainWindowPalette.listTitleText
     static let listMetaText = MainWindowPalette.listMetaText
@@ -217,8 +267,7 @@ private enum MainWindowPalette {
     static let sidebarActiveFill = Color.sidebarSelected
     static let sidebarActiveBorder = Color.sidebarSelectedBorder
     static let sidebarItemBorder = Color.borderSubtle
-    static let searchIdleFill = Color.mainWindowSearchFill
-    static let searchIdleBorder = Color.borderDefault
+    static let actionGlassTint = Color(hex: "#006FA8").opacity(0.03)
     static let sectionHeaderText = Color.textSecondary
     static let listTitleText = Color.mainWindowBrand
     static let listMetaText = Color.mainWindowMeta
@@ -234,19 +283,6 @@ private enum MainWindowMotion {
     static let navPressScale: CGFloat = 0.985
     static let actionPressScale: CGFloat = 0.97
     static let rowPressScale: CGFloat = 0.992
-}
-
-private struct FilterArrowPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.965)
-            .animation(
-                reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.12),
-                value: configuration.isPressed
-            )
-    }
 }
 
 struct MainWindowView: View {
@@ -442,7 +478,7 @@ struct MainWindowView: View {
             showUnsupportedDropAlert = true
             return
         }
-        packets.forEach { SyncEngine.shared.sendClipboard(packet: $0, isSaved: saveDroppedFiles) }
+        packets.forEach { SyncEngine.shared.sendClipboard(packet: $0, isSaved: saveDroppedFiles, isExplicitShare: true) }
         let count = packets.count
         alertCenter.show(
             saveDroppedFiles
@@ -763,6 +799,8 @@ private enum ClipTypeFilter: String, CaseIterable {
     case text
     case links
     case images
+    case audio
+    case video
     case files
     case colors
 
@@ -770,20 +808,37 @@ private enum ClipTypeFilter: String, CaseIterable {
         switch self {
         case .all: return "All"
         case .text: return "Text"
-        case .links: return "Links"
-        case .images: return "Images"
-        case .files: return "Files"
+        case .links: return "Link"
+        case .images: return "Image"
+        case .files: return "File"
+        case .audio: return "Audio"
+        case .video: return "Video"
         case .colors: return "Color"
         }
     }
 
-    var clipType: ClipType? {
+    func matches(_ item: ClipboardItem) -> Bool {
         switch self {
-        case .all: return nil
+        case .all: return true
+        case .text: return item.displayType == .text
+        case .links: return item.displayType == .url
+        case .images: return item.displayType == .image
+        case .files: return item.displayType == .file && item.fileMetadata?.isPlayableMedia != true
+        case .audio: return item.displayType == .file && item.fileMetadata?.iconAssetName == "FileIconAudio"
+        case .video: return item.displayType == .file && item.fileMetadata?.iconAssetName == "FileIconVideo"
+        case .colors: return item.displayType == .color
+        }
+    }
+
+    var icon: AirclipIconName {
+        switch self {
+        case .all: return .search
         case .text: return .text
-        case .links: return .url
+        case .links: return .link
         case .images: return .image
-        case .files: return .file
+        case .files: return .document
+        case .audio: return .audio
+        case .video: return .video
         case .colors: return .color
         }
     }
@@ -812,6 +867,12 @@ private struct ClipboardHistoryRow<Badge: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if item.clipType == .url {
                         URLClipRowText(item: item)
+                    } else if item.displayType == .file || item.displayType == .image {
+                        MiddleEllipsizedTitle(
+                            text: imageListTitle(for: item),
+                            fontSize: 13,
+                            lineSpacing: 2.2
+                        )
                     } else {
                         Text(item.text)
                             .font(.system(size: 13, weight: .regular))
@@ -847,6 +908,16 @@ private struct ClipboardHistoryRow<Badge: View>: View {
         .animation(.easeOut(duration: MainWindowMotion.hoverDuration), value: isHovered)
     }
 
+    private func imageListTitle(for item: ClipboardItem) -> String {
+        guard item.displayType == .image, item.clipType == .image else { return item.text }
+        let value = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generated = value.isEmpty || value.range(
+            of: #"(?i)^Image(?:\s+\d+\s*[×xX]\s*\d+)?$"#,
+            options: .regularExpression
+        ) != nil
+        return generated ? "Image" : value
+    }
+
     private var backgroundColor: Color {
         if isSelected { return MainWindowPalette.itemSelectedFill }
         if isHovered { return MainWindowPalette.itemHoverFill }
@@ -870,10 +941,7 @@ private struct ClipboardWorkspace: View {
     @State private var searchQuery = ""
     @State private var selectedTypeFilter: ClipTypeFilter = .all
     @State private var filtersVisible = false
-    @State private var typeFilterScrollTarget: ClipTypeFilter? = .all
-    @State private var canScrollFiltersLeft = false
-    @State private var canScrollFiltersRight = false
-    @State private var hoveredFilterScrollDirection: Int?
+    @State private var hoveredSearchFilter: ClipTypeFilter?
     @State private var knownItemIDs = Set<UUID>()
     @State private var animateRemoteInsertion = false
     @FocusState private var searchFocused: Bool
@@ -883,9 +951,7 @@ private struct ClipboardWorkspace: View {
         if filter == .saved {
             items = items.filter(\.isSaved)
         }
-        if let clipType = selectedTypeFilter.clipType {
-            items = items.filter { $0.displayType == clipType }
-        }
+        items = items.filter(selectedTypeFilter.matches)
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return items }
         return items.filter { item in
@@ -915,6 +981,17 @@ private struct ClipboardWorkspace: View {
         return filteredItems.contains { $0.id == selectedItem.id }
     }
 
+    private var selectedItemIdentity: ObjectIdentifier? {
+        // Clipboard history promotion can replace a record's UUID in place.
+        // Keep the preview keyed to the model object so promoting a duplicate
+        // doesn't tear down and reload the visible preview.
+        selectedItem.map { ObjectIdentifier($0) }
+    }
+
+    private var isShowingSearchFilterOptions: Bool {
+        filtersVisible && searchFocused && searchQuery.isEmpty
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             listPane
@@ -936,7 +1013,16 @@ private struct ClipboardWorkspace: View {
         .onChange(of: filter) { _, _ in ensureSelection() }
         .onChange(of: searchQuery) { _, _ in ensureSelection() }
         .onChange(of: selectedTypeFilter) { _, _ in ensureSelection() }
-        .onChange(of: selectedItem?.id) { _, _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openHomeTab)) { _ in
+            searchQuery = ""
+            selectedTypeFilter = .all
+            filtersVisible = false
+            searchFocused = false
+        }
+        .onChange(of: searchFocused) { _, isFocused in
+            filtersVisible = isFocused
+        }
+        .onChange(of: selectedItemIdentity) { _, _ in
             selectedPreviewText = ""
             selectedPreviewItemID = nil
         }
@@ -967,47 +1053,52 @@ private struct ClipboardWorkspace: View {
     private var listPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             searchBar
-            if filtersVisible {
-                typeFilterRow
+            if isShowingSearchFilterOptions {
+                searchFilterOptions
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
-            }
-            if syncModeStore.mode == .manualOnly {
-                manualSendRow
-            }
-            if filteredItems.isEmpty {
-                emptyListState
-                    .transition(.opacity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
-                        ForEach(groupedItems) { group in
-                            Section {
-                                ForEach(group.items) { item in
-                                    clipRow(item)
-                                        .padding(.horizontal, MainWindowLayout.listRowHorizontalInset)
-                                        .transition(remoteItemTransition)
+                if syncModeStore.mode == .manualOnly {
+                    manualSendRow
+                }
+                if filteredItems.isEmpty {
+                    emptyListState
+                        .transition(.opacity)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
+                            ForEach(groupedItems) { group in
+                                Section {
+                                    ForEach(group.items) { item in
+                                        clipRow(item)
+                                            .padding(.horizontal, MainWindowLayout.listRowHorizontalInset)
+                                            .transition(remoteItemTransition)
+                                    }
+                                } header: {
+                                    sectionHeader(group.title)
                                 }
-                            } header: {
-                                sectionHeader(group.title)
                             }
+                            .padding(.bottom, 8)
+                            .animation(animateRemoteInsertion ? .spring(response: 0.28, dampingFraction: 0.82) : nil, value: filteredItems.map(\.id))
                         }
                     }
-                    .padding(.bottom, 8)
-                    .animation(animateRemoteInsertion ? .spring(response: 0.28, dampingFraction: 0.82) : nil, value: filteredItems.map(\.id))
+                    .scrollIndicators(.never)
+                    .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                    .transition(.opacity)
                 }
-                .scrollIndicators(.never)
-                .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
-                .transition(.opacity)
             }
         }
-        .frame(width: MainWindowLayout.listWidth, height: workspaceHeight)
+        .frame(
+            width: MainWindowLayout.listWidth,
+            height: workspaceHeight,
+            alignment: .topLeading
+        )
         .background(MainWindowPalette.card)
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(MainWindowPalette.divider)
                 .frame(width: 1)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: filtersVisible)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isShowingSearchFilterOptions)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: filteredItems.isEmpty)
     }
 
@@ -1034,216 +1125,161 @@ private struct ClipboardWorkspace: View {
         .padding(.bottom, 8)
     }
 
+    private func focusSearch() {
+        searchFocused = true
+        filtersVisible = true
+    }
+
     private var searchBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             HStack(spacing: 8) {
                 AirclipIcon(.search, size: 16, variant: .stroke)
                     .foregroundColor(MainWindowPalette.secondaryText)
+                    .onTapGesture(perform: focusSearch)
+
+                if selectedTypeFilter != .all {
+                    HStack(spacing: 5) {
+                        AirclipIcon(selectedTypeFilter.icon, size: 13, variant: .stroke)
+                            .foregroundColor(.white)
+                        Text(selectedTypeFilter.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(Capsule().fill(MainWindowPalette.primaryText))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Filter: \(selectedTypeFilter.title)")
+                    .onTapGesture(perform: focusSearch)
+                }
+
                 TextField(
                     "",
                     text: $searchQuery,
                     prompt: Text("Search words or type")
                         .foregroundColor(MainWindowPalette.tertiaryText)
                 )
-                    .font(.system(size: 14))
-                    .foregroundColor(MainWindowPalette.primaryText)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                searchTrailingControl
+                .font(.system(size: 14))
+                .foregroundColor(MainWindowPalette.primaryText)
+                .textFieldStyle(.plain)
+                .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                .contentShape(Rectangle())
+                .focused($searchFocused)
+                .simultaneousGesture(TapGesture().onEnded {
+                    focusSearch()
+                })
+
+                searchExitControl
             }
             .padding(.horizontal, MainWindowLayout.searchBarContentHorizontalInset)
             .frame(maxWidth: .infinity, minHeight: 44, idealHeight: 44, maxHeight: 44)
-            .background(searchBackground)
-            .overlay(searchBorder)
-            .contentShape(Capsule())
-            .onTapGesture {
-                searchFocused = true
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+                Capsule()
+                    .strokeBorder(searchFocused ? MainWindowPalette.focusStroke : .clear, lineWidth: 1)
+                    .allowsHitTesting(false)
             }
-            .animation(.easeOut(duration: 0.12), value: searchFocused)
+            .zIndex(0)
+
+            Button {
+                searchFocused = false
+                ManualClipboardSender.sendCurrentClipboard()
+            } label: {
+                Image("QuickAdd")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundColor(MainWindowPalette.secondaryText)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GlassAddButtonStyle())
+            .zIndex(1)
+            .help("Send current clipboard")
+            .accessibilityLabel("Send current clipboard")
         }
         .padding(.horizontal, MainWindowLayout.listSearchHorizontalInset)
         .padding(.top, 16)
+        .padding(.bottom, 8)
         .frame(width: MainWindowLayout.listWidth, height: MainWindowLayout.listSearchHeight, alignment: .topLeading)
     }
 
-    private var searchBackground: some View {
-        Capsule()
-            .fill(searchFocused ? MainWindowPalette.card : MainWindowLayout.searchBackground)
-    }
-
-    private var searchBorder: some View {
-        Capsule()
-            .strokeBorder(searchFocused ? MainWindowPalette.focusStroke : MainWindowLayout.searchBorder, lineWidth: 1)
-    }
-
-    @ViewBuilder
-    private var searchTrailingControl: some View {
-        if !searchQuery.isEmpty {
-            Button {
-                searchQuery = ""
-                searchFocused = true
-            } label: {
-                AirclipIcon(.close, size: 10)
-                    .foregroundColor(MainWindowPalette.secondaryText)
-                    .frame(width: 16, height: 16)
-                    .background(
+    private var searchExitControl: some View {
+        Group {
+            if searchFocused || !searchQuery.isEmpty || selectedTypeFilter != .all {
+                Button {
+                    searchQuery = ""
+                    selectedTypeFilter = .all
+                    filtersVisible = false
+                    searchFocused = false
+                } label: {
+                    ZStack {
                         Circle()
-                            .fill(MainWindowPalette.activeFill)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("Clear search")
-            .accessibilityLabel("Clear search")
-            .transition(.opacity)
-        }
-        Button {
-            searchFocused = false
-            filtersVisible.toggle()
-        } label: {
-            Group {
-                if filtersVisible {
-                    AirclipIcon(.filterActive, size: 18)
-                        .foregroundColor(Color.textSecondary)
-                } else {
-                    AirclipIcon(.filter, size: 18)
-                        .foregroundColor(MainWindowPalette.secondaryText)
-                }
-            }
-                .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.plain)
-        .help(filtersVisible ? "Hide filters" : "Show filters")
-        .accessibilityLabel(filtersVisible ? "Hide filters" : "Show filters")
-        .accessibilityValue(selectedTypeFilter == .all ? "All clips" : selectedTypeFilter.title)
-        .animation(.easeOut(duration: 0.10), value: searchQuery.isEmpty)
-    }
-
-    private var typeFilterRow: some View {
-        ScrollViewReader { proxy in
-            ZStack {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(ClipTypeFilter.allCases, id: \.self) { typeFilter in
-                            typeFilterButton(typeFilter)
-                                .id(typeFilter)
-                        }
+                            .fill(Color(hex: "#000000"))
+                            .frame(width: 16, height: 16)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundColor(.white)
                     }
-                    // Match the search glyph's inset within the search field so
-                    // the first filter starts on the same vertical guide.
-                    .padding(.horizontal, MainWindowLayout.searchBarContentHorizontalInset)
-                    .scrollTargetLayout()
+                    .frame(width: 24, height: 24, alignment: .center)
+                        .contentShape(Circle())
                 }
-                .scrollIndicators(.never)
-                .scrollPosition(id: $typeFilterScrollTarget, anchor: .center)
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.x > 1
-                } action: { _, canScroll in
-                    canScrollFiltersLeft = canScroll
-                }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.x + geometry.containerSize.width < geometry.contentSize.width - 1
-                } action: { _, canScroll in
-                    canScrollFiltersRight = canScroll
-                }
-                .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
-
-                HStack(spacing: 0) {
-                    if canScrollFiltersLeft {
-                        filterScrollButton(direction: -1, proxy: proxy)
-                            .transition(.opacity)
-                    }
-                    Spacer()
-                    if canScrollFiltersRight {
-                        filterScrollButton(direction: 1, proxy: proxy)
-                            .transition(.opacity)
-                    }
-                }
-                .animation(.easeOut(duration: 0.12), value: canScrollFiltersLeft)
-                .animation(.easeOut(duration: 0.12), value: canScrollFiltersRight)
-            }
-        }
-        .frame(height: MainWindowLayout.filterScrollTargetSize)
-        .padding(.horizontal, MainWindowLayout.listSearchHorizontalInset)
-        .padding(.top, MainWindowLayout.filterRowTopGap)
-        .padding(.bottom, 16)
-    }
-
-    private func filterScrollButton(direction: Int, proxy: ScrollViewProxy) -> some View {
-        let filters = ClipTypeFilter.allCases
-        return Button {
-            searchFocused = false
-            // Arrow controls are end stops, not paging controls. Direct
-            // dragging remains free to stop anywhere between these endpoints.
-            let target = direction < 0 ? filters[0] : filters[filters.count - 1]
-            let anchor: UnitPoint = direction < 0 ? .leading : .trailing
-            if reduceMotion {
-                typeFilterScrollTarget = target
-                proxy.scrollTo(target, anchor: anchor)
+                .buttonStyle(.plain)
+                .help("Clear search and filters")
+                .accessibilityLabel("Clear search and filters")
             } else {
-                withAnimation(.timingCurve(0.77, 0, 0.175, 1, duration: 0.24)) {
-                    typeFilterScrollTarget = target
-                    proxy.scrollTo(target, anchor: anchor)
-                }
-            }
-        } label: {
-            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(MainWindowPalette.secondaryText)
-                .frame(
-                    width: MainWindowLayout.filterScrollTargetSize,
-                    height: MainWindowLayout.filterScrollTargetSize
-                )
-                .background {
-                    LinearGradient(
-                        colors: [MainWindowPalette.card, MainWindowPalette.card.opacity(0)],
-                        startPoint: direction < 0 ? .leading : .trailing,
-                        endPoint: direction < 0 ? .trailing : .leading
-                    )
-                    if hoveredFilterScrollDirection == direction {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(MainWindowPalette.hoverFill)
-                            .padding(4)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(FilterArrowPressStyle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: MainWindowMotion.hoverDuration)) {
-                hoveredFilterScrollDirection = hovering ? direction : nil
+                EmptyView()
             }
         }
-        .help(direction < 0 ? "Previous filters" : "Next filters")
-        .accessibilityLabel(direction < 0 ? "Previous filters" : "Next filters")
+        .padding(.trailing, -8)
     }
 
-    private func typeFilterButton(_ typeFilter: ClipTypeFilter) -> some View {
-        let selected = selectedTypeFilter == typeFilter
-        return Button {
-            searchFocused = false
-            selectedTypeFilter = typeFilter
-            typeFilterScrollTarget = typeFilter
-        } label: {
-            Text(typeFilter.title)
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? MainWindowPalette.card : MainWindowPalette.secondaryText)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .frame(height: 24)
-                .background(
-                    Capsule()
-                        .fill(selected ? MainWindowPalette.primaryText : MainWindowPalette.card)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(selected ? .clear : MainWindowPalette.rowStroke, lineWidth: 1)
-                )
+    private var searchFilterOptions: some View {
+        VStack(spacing: 8) {
+            ForEach(ClipTypeFilter.allCases.filter { $0 != .all }, id: \.self) { typeFilter in
+                Button {
+                    selectedTypeFilter = typeFilter
+                    filtersVisible = false
+                    searchFocused = true
+                } label: {
+                    HStack(spacing: 10) {
+                        AirclipIcon(typeFilter.icon, size: 20, variant: .stroke)
+                            .foregroundColor(MainWindowPalette.secondaryText)
+                            .frame(width: 24, height: 24)
+                        Text(typeFilter.title)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(MainWindowPalette.primaryText)
+                        Spacer(minLength: 0)
+                        Image("FilterInsert")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 20, height: 20)
+                            .foregroundColor(MainWindowPalette.secondaryText)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 48)
+                    .background {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(hoveredSearchFilter == typeFilter || selectedTypeFilter == typeFilter
+                                ? MainWindowPalette.activeFill
+                                : .clear)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredSearchFilter = hovering ? typeFilter : nil
+                }
+                .help("Show \(typeFilter.title.lowercased()) clips")
+                .accessibilityLabel("Show \(typeFilter.title.lowercased()) clips")
+                .accessibilityValue(selectedTypeFilter == typeFilter ? "Selected" : "")
+            }
         }
-        .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.12), value: selected)
-        .help("Show \(typeFilter.title.lowercased()) clips")
-        .accessibilityLabel("Show \(typeFilter.title.lowercased()) clips")
-        .accessibilityValue(selected ? "Selected" : "")
+        .padding(.horizontal, MainWindowLayout.listSearchHorizontalInset + 4)
+        .padding(.vertical, 8)
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -1355,7 +1391,6 @@ private struct ClipboardWorkspace: View {
     private func clearSearchAndTypeFilter() {
         searchQuery = ""
         selectedTypeFilter = .all
-        typeFilterScrollTarget = .all
     }
 
     @ViewBuilder
@@ -1485,7 +1520,7 @@ private struct ClipboardWorkspace: View {
                         .padding(.bottom, MainWindowLayout.previewBottomInset)
                 }
                 .scrollIndicators(.never)
-                .id(selectedItem.id)
+                .id(selectedItemIdentity)
                 .transition(.opacity)
                 .background(MainWindowPalette.card)
                 .overlay(alignment: .bottom) {
@@ -1525,8 +1560,7 @@ private struct ClipboardWorkspace: View {
         }
         .frame(width: previewWidth, height: workspaceHeight)
         .background(MainWindowPalette.card)
-        .onTapGesture { searchFocused = false }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selectedItem?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selectedItemIdentity)
     }
 
     private var previewWidth: CGFloat {
@@ -1673,7 +1707,7 @@ private struct ClipboardWorkspace: View {
 
     private func relativeTime(_ date: Date) -> String {
         let diff = Int(Date().timeIntervalSince(date))
-        if diff < 60  { return "\(max(diff, 1))s ago" }
+        if diff < 60  { return "Just now" }
         let mins = diff / 60
         if mins < 60  { return "\(mins)m ago" }
         let hours = mins / 60
@@ -1689,6 +1723,55 @@ private struct ClipboardWorkspace: View {
 
 }
 
+private struct MiddleEllipsizedTitle: View {
+    let text: String
+    let fontSize: CGFloat
+    var lineSpacing: CGFloat = 0
+    var alignment: Alignment = .leading
+
+    var body: some View {
+        GeometryReader { geometry in
+            Text(middleEllipsizedTitle(text, width: geometry.size.width, font: .systemFont(ofSize: fontSize)))
+                .font(.system(size: fontSize, weight: .regular))
+                .lineSpacing(lineSpacing)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: alignment)
+        }
+        .frame(height: fontSize * 1.28)
+    }
+}
+
+private func middleEllipsizedTitle(_ text: String, width: CGFloat, font: NSFont) -> String {
+    guard width > 0 else { return text }
+    let characters = Array(text)
+    guard characters.count > 1,
+          (text as NSString).size(withAttributes: [.font: font]).width > width else { return text }
+
+    let maximumTail = min(10, characters.count - 1)
+    for tailLength in stride(from: maximumTail, through: 1, by: -1) {
+        let tail = String(characters.suffix(tailLength))
+        var low = 0
+        var high = characters.count - tailLength - 1
+        var best: String?
+
+        while low <= high {
+            let prefixLength = (low + high) / 2
+            let candidate = String(characters.prefix(prefixLength)) + "…" + tail
+            let candidateWidth = (candidate as NSString).size(withAttributes: [.font: font]).width
+            if candidateWidth <= width {
+                best = candidate
+                low = prefixLength + 1
+            } else {
+                high = prefixLength - 1
+            }
+        }
+
+        if let best { return best }
+    }
+    return "…" + String(characters.suffix(1))
+}
+
 private struct URLClipRowText: View {
     let item: ClipboardItem
     @State private var metadata: LinkPreviewMetadata?
@@ -1699,14 +1782,13 @@ private struct URLClipRowText: View {
     }
 
     var body: some View {
-        Text(hasTitle ? metadata!.title : url)
-            .font(.system(size: 14, weight: .regular))
-            .lineSpacing(2.6)
-            .foregroundColor(.accent)
-            .underline(hasTitle)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        MiddleEllipsizedTitle(
+            text: hasTitle ? metadata!.title : url,
+            fontSize: 14,
+            lineSpacing: 2.6
+        )
+        .foregroundColor(.accent)
+        .underline(hasTitle)
         .task(id: item.id) {
             metadata = await LinkPreviewLoader.preview(for: url, includeImage: false)
         }
@@ -1799,7 +1881,7 @@ private struct PreviewContent: View {
                 if type == .file {
                     filePreview
                 } else if type == .image, let image = previewImage {
-                    imagePreview(image)
+                    imagePreview(image, fullWidthMedia: true)
                 } else if type == .url, let linkPreview {
                     linkPreviewCard(linkPreview)
                         .opacity(isLoadedPreviewVisible ? 1 : 0)
@@ -1869,12 +1951,12 @@ private struct PreviewContent: View {
     }
 
     private func linkPreviewCard(_ preview: LinkPreviewMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 20) {
             if let image = preview.image {
-                imagePreview(image)
+                imagePreview(image, alignment: .leading)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 20) {
                 Text(preview.title)
                     .font(.system(size: 18, weight: .medium))
                     .foregroundColor(MainWindowPalette.primaryText)
@@ -1888,32 +1970,70 @@ private struct PreviewContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func imagePreview(_ image: NSImage) -> some View {
+    private func imagePreview(
+        _ image: NSImage,
+        alignment: Alignment = .center,
+        fullWidthMedia: Bool = false
+    ) -> some View {
         Button {
             if let imageData = item.imageData { onQuickLook(imageData, item.text) }
         } label: {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(maxWidth: 420, maxHeight: 320)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(MainWindowPalette.divider, lineWidth: 1)
-                )
-                .shadow(color: MainWindowPalette.divider.opacity(0.55), radius: 8, x: 0, y: 4)
+            if fullWidthMedia {
+                imageMediaStage(image)
+            } else {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 420, maxHeight: 320, alignment: alignment)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(MainWindowPalette.divider, lineWidth: 1)
+                    )
+                    .shadow(color: MainWindowPalette.divider.opacity(0.55), radius: 8, x: 0, y: 4)
+            }
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: fullWidthMedia ? .leading : alignment)
+    }
+
+    @ViewBuilder
+    private func imageMediaStage(_ image: NSImage) -> some View {
+        let aspectRatio = image.size.width / max(image.size.height, 1)
+        let portrait = aspectRatio < 1
+        let imageContent = Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+
+        Group {
+            if portrait {
+                imageContent
+                    .frame(maxWidth: .infinity, maxHeight: 320)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 320)
+            } else {
+                imageContent
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(aspectRatio, contentMode: .fit)
+            }
+        }
+        .background(MainWindowPalette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(MainWindowPalette.divider, lineWidth: 1)
+        )
+        .shadow(color: MainWindowPalette.divider.opacity(0.55), radius: 8, x: 0, y: 4)
     }
 
     private var filePreview: some View {
         VStack(spacing: 16) {
             fileArtwork
-            Text(item.fileMetadata?.name ?? item.text)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundColor(MainWindowPalette.primaryText)
-                .lineLimit(2)
+            if item.fileMetadata?.iconAssetName != "FileIconVideo",
+               item.fileMetadata?.isImage != true {
+                Text(item.fileMetadata?.name ?? item.text)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(MainWindowPalette.primaryText)
+                    .lineLimit(2)
+            }
             if let transfer = fileTransfer {
                 switch transfer.phase {
                 case .checking:
@@ -1948,20 +2068,42 @@ private struct PreviewContent: View {
     @ViewBuilder
     private var fileArtwork: some View {
         if let url = syncEngine.availablePreviewURL(for: item) {
-            EmbeddedFileQuickLookPreview(url: url)
-                .frame(maxWidth: 520)
-                .frame(height: 420)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(MainWindowPalette.divider, lineWidth: 0.5))
-                .overlay { fileAvailabilityShimmer }
+            if isImageOrVideoFilePreview {
+                fileMediaStage {
+                    if item.fileMetadata?.iconAssetName == "FileIconVideo" {
+                        EmbeddedVideoPreview(url: url)
+                    } else {
+                        EmbeddedFileQuickLookPreview(url: url)
+                    }
+                }
+                    .frame(maxWidth: .infinity)
+                    .background(MainWindowPalette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous)
+                        .strokeBorder(MainWindowPalette.divider, lineWidth: 0.5))
+                    .overlay { fileAvailabilityShimmer }
+            } else {
+                EmbeddedFileQuickLookPreview(url: url)
+                    .frame(maxWidth: 520)
+                    .frame(height: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous)
+                        .strokeBorder(MainWindowPalette.divider, lineWidth: 0.5))
+                    .overlay { fileAvailabilityShimmer }
+            }
         } else if let image = item.fileMetadata?.thumbnailImage {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: 320, maxHeight: 220)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay { fileAvailabilityShimmer }
+            if isImageOrVideoFilePreview {
+                fileImageStage(image)
+                    .clipShape(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous))
+                    .overlay { fileAvailabilityShimmer }
+            } else {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 320, maxHeight: 220)
+                    .clipShape(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous))
+                    .overlay { fileAvailabilityShimmer }
+            }
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1978,10 +2120,59 @@ private struct PreviewContent: View {
     }
 
     @ViewBuilder
+    private func fileMediaStage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let ratio = filePreviewAspectRatio
+        if ratio < 1 {
+            content()
+                .frame(maxWidth: .infinity)
+                .frame(height: 420)
+        } else {
+            content()
+                .frame(maxWidth: .infinity)
+                .aspectRatio(ratio, contentMode: .fit)
+        }
+    }
+
+    private var filePreviewAspectRatio: CGFloat {
+        guard let width = item.fileMetadata?.width, let height = item.fileMetadata?.height, height > 0 else {
+            return 16.0 / 9.0
+        }
+        return CGFloat(width) / CGFloat(height)
+    }
+
+    private var isImageOrVideoFilePreview: Bool {
+        guard let metadata = item.fileMetadata else { return false }
+        return metadata.isImage || metadata.iconAssetName == "FileIconVideo"
+    }
+
+    @ViewBuilder
+    private func fileImageStage(_ image: NSImage) -> some View {
+        let ratio = image.size.width / max(image.size.height, 1)
+        let imageContent = Image(nsImage: image).resizable().scaledToFit()
+        Group {
+            if ratio < 1 {
+                imageContent
+                    .frame(maxWidth: .infinity, maxHeight: 220)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 220)
+            } else {
+                imageContent
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(ratio, contentMode: .fit)
+            }
+        }
+        .background(MainWindowPalette.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous)
+                .strokeBorder(MainWindowPalette.divider, lineWidth: 0.5)
+        )
+    }
+
+    @ViewBuilder
     private var fileAvailabilityShimmer: some View {
         if isCheckingFileAvailability && !reduceMotion {
             FileAvailabilityShimmer()
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: MainWindowLayout.filePreviewCornerRadius, style: .continuous))
                 .allowsHitTesting(false)
         }
     }
@@ -2042,10 +2233,19 @@ private struct PreviewContent: View {
                         Text(row.label)
                             .foregroundColor(MainWindowPalette.secondaryText)
                         Spacer(minLength: 16)
-                        Text(row.value)
+                        if row.label == "Name", [.file, .image, .url].contains(type) {
+                            MiddleEllipsizedTitle(
+                                text: row.value,
+                                fontSize: 11,
+                                alignment: .trailing
+                            )
                             .foregroundColor(MainWindowPalette.primaryText.opacity(0.72))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        } else {
+                            Text(row.value)
+                                .foregroundColor(MainWindowPalette.primaryText.opacity(0.72))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
                     .font(.airClipCaption)
                     .padding(.horizontal, 12)
@@ -2060,15 +2260,26 @@ private struct PreviewContent: View {
     }
 
     private var informationRows: [(label: String, value: String)] {
-        var rows: [(label: String, value: String)] = [
-            ("Source", sourceLabel),
-            ("Type", typeLabel)
-        ]
+        var rows: [(label: String, value: String)] = []
+        if type == .file, let name = item.fileMetadata?.name, !name.isEmpty {
+            rows.append(("Name", name))
+        } else if type == .image {
+            let candidate = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let generated = candidate.isEmpty || candidate.range(
+                of: #"(?i)^Image(?:\s+\d+\s*[×xX]\s*\d+)?$"#,
+                options: .regularExpression
+            ) != nil
+            if !generated { rows.append(("Name", candidate)) }
+        }
+        rows.append(("Source", sourceLabel))
+        if let sourceAppName = item.sourceAppName, !sourceAppName.isEmpty {
+            rows.append(("App", sourceAppName))
+        }
+        rows.append(("Type", typeLabel))
 
         switch type {
         case .file:
             if let file = item.fileMetadata {
-                rows.append(("Name", file.name))
                 rows.append(("Size", ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file)))
                 rows.append(("Format", file.mimeType))
                 if let durationMs = file.durationMs { rows.append(("Duration", "\(durationMs / 1000)s")) }
@@ -2081,10 +2292,8 @@ private struct PreviewContent: View {
             if let imageData = item.imageData {
                 rows.append(("Size", ByteCountFormatter.string(fromByteCount: Int64(imageData.count), countStyle: .file)))
             }
-            if !item.text.isEmpty, !item.text.hasPrefix("Image "), item.text != "Image" {
-                rows.append(("Name", item.text))
-            }
         case .url:
+            rows.append(("URL", item.text.trimmingCharacters(in: .whitespacesAndNewlines)))
             if let host = URL(string: item.text.trimmingCharacters(in: .whitespacesAndNewlines))?.host {
                 rows.append(("Domain", host))
             }
@@ -2092,7 +2301,6 @@ private struct PreviewContent: View {
             rows.append(("Characters", item.text.count.formatted()))
         case .color:
             if let colorComponents {
-                rows.append(("Title", colorComponents.title))
                 rows.append(("Hex", colorComponents.hex))
                 rows.append(("RGB", "\(colorComponents.red), \(colorComponents.green), \(colorComponents.blue)"))
                 rows.append(("CSS", colorComponents.css))
@@ -2110,7 +2318,7 @@ private struct PreviewContent: View {
         switch type {
         case .url: return "Link"
         case .color: return "Color"
-        case .email: return "Email"
+        case .email: return "Text"
         case .image: return "Image"
         case .file: return "File"
         case .text: return "Text"
@@ -2284,7 +2492,8 @@ private struct PreviewContent: View {
     }
 
     private var previewSpacing: CGFloat {
-        type == .color || type == .url || (type == .text && linkPreview?.image != nil) ? 12 : 0
+        if type == .url { return 4 }
+        return type == .color || (type == .text && linkPreview?.image != nil) ? 12 : 0
     }
 
     private func openURL() {
@@ -2427,6 +2636,8 @@ private extension Comparable {
 }
 
 private struct FloatingActions: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let isSaved: Bool
     let isFile: Bool
     let fileIsAvailable: Bool
@@ -2439,11 +2650,13 @@ private struct FloatingActions: View {
     let onSave: () -> Void
     let onDelete: () -> Void
 
+    @State private var isPressed = false
+
     var body: some View {
         HStack(spacing: 8) {
             if let onOpenBrowser {
                 ActionIconButton(
-                    icon: .arrowUpRight,
+                    icon: .openBrowser,
                     foregroundColor: MainWindowPalette.secondaryText,
                     help: "Open in browser",
                     action: onOpenBrowser
@@ -2465,7 +2678,7 @@ private struct FloatingActions: View {
             if !isFile {
                 ActionIconButton(
                     icon: isSaved ? .bookmarkCheck : .bookmarkAdd,
-                    foregroundColor: isSaved ? MainWindowPalette.saved : MainWindowPalette.secondaryText,
+                    foregroundColor: MainWindowPalette.secondaryText,
                     help: isSaved ? "Saved" : "Save",
                     action: onSave
                 )
@@ -2475,7 +2688,6 @@ private struct FloatingActions: View {
             ActionIconButton(
                 icon: .delete,
                 foregroundColor: MainWindowPalette.secondaryText,
-                hoverForegroundColor: MainWindowPalette.destructive,
                 help: "Delete",
                 action: onDelete
             )
@@ -2484,15 +2696,22 @@ private struct FloatingActions: View {
         .padding(6)
         .frame(minWidth: actionBarWidth)
         .frame(height: MainWindowLayout.actionBarHeight)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(MainWindowPalette.card)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(MainWindowPalette.divider, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.08), radius: 4, x: 0, y: 1)
-                .shadow(color: .black.opacity(0.04), radius: 10, x: 0, y: 4)
+        .glassEffect(.regular.tint(MainWindowPalette.actionGlassTint), in: Capsule())
+        .contentShape(Capsule())
+        .scaleEffect(isPressed && !reduceMotion ? 1.10 : 1)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+            value: isPressed
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !isPressed else { return }
+                    isPressed = true
+                }
+                .onEnded { _ in
+                    isPressed = false
+                }
         )
     }
 
@@ -2528,22 +2747,26 @@ private struct CopyActionIconButton: View {
                 CopyConfirmationCheckmark()
                     .trim(from: 0, to: didCopy ? 1 : 0)
                     .stroke(
-                        MainWindowPalette.saved,
+                        MainWindowPalette.secondaryText,
                         style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
                     )
                     .frame(width: 16, height: 16)
             }
             .frame(width: 40, height: 32)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(backgroundColor)
-            )
-            .scaleEffect(isPressed ? MainWindowMotion.actionPressScale : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Capsule().fill(backgroundColor))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(didCopy ? "Copied" : "Copy")
         .accessibilityLabel(didCopy ? "Copied" : "Copy")
+        .overlay(alignment: .top) {
+            if isHovered {
+                ActionHoverTooltip(label: didCopy ? "Copied" : "Copy")
+                    .offset(y: -42)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .zIndex(isHovered ? 10 : 0)
         .onHover { hovering in
             withAnimation(.easeOut(duration: MainWindowMotion.hoverDuration)) {
                 isHovered = hovering
@@ -2553,12 +2776,12 @@ private struct CopyActionIconButton: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     guard !isPressed else { return }
-                    withAnimation(.easeOut(duration: MainWindowMotion.pressDuration)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72)) {
                         isPressed = true
                     }
                 }
                 .onEnded { _ in
-                    withAnimation(.easeOut(duration: MainWindowMotion.releaseDuration)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72)) {
                         isPressed = false
                     }
                 }
@@ -2599,9 +2822,10 @@ private struct CopyConfirmationCheckmark: Shape {
 }
 
 private struct ActionIconButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let icon: AirclipIconName
     var foregroundColor: Color = MainWindowPalette.secondaryText
-    var hoverForegroundColor: Color?
     let help: String
     var isEnabled: Bool = true
     let action: () -> Void
@@ -2616,20 +2840,23 @@ private struct ActionIconButton: View {
             AirclipIcon(icon, size: 16)
                 .foregroundColor(currentForegroundColor)
                 .frame(width: 40, height: 32)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .scaleEffect(isPressed ? MainWindowMotion.actionPressScale : 1)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Capsule().fill(backgroundColor))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.45)
-        .help(help)
         .accessibilityLabel(help)
+        .overlay(alignment: .top) {
+            if isHovered {
+                ActionHoverTooltip(label: help)
+                    .offset(y: -42)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .zIndex(isHovered ? 10 : 0)
         .onHover { hovering in
-            guard isEnabled else { return }
             withAnimation(.easeOut(duration: MainWindowMotion.hoverDuration)) {
                 isHovered = hovering
             }
@@ -2638,13 +2865,13 @@ private struct ActionIconButton: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     if !isPressed {
-                        withAnimation(.easeOut(duration: MainWindowMotion.pressDuration)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72)) {
                             isPressed = true
                         }
                     }
                 }
                 .onEnded { _ in
-                    withAnimation(.easeOut(duration: MainWindowMotion.releaseDuration)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72)) {
                         isPressed = false
                     }
                 }
@@ -2658,10 +2885,23 @@ private struct ActionIconButton: View {
     }
 
     private var currentForegroundColor: Color {
-        if isHovered, let hoverForegroundColor {
-            return hoverForegroundColor
-        }
         return foregroundColor
+    }
+}
+
+private struct ActionHoverTooltip: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: MainWindowLayout.navTooltipFontSize, weight: .regular))
+            .foregroundStyle(.white)
+            .padding(.horizontal, MainWindowLayout.navTooltipHorizontalPadding)
+            .padding(.vertical, MainWindowLayout.navTooltipVerticalPadding)
+            .background(Color.black, in: RoundedRectangle(cornerRadius: MainWindowLayout.navTooltipCornerRadius))
+            .fixedSize()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -2686,6 +2926,20 @@ private struct DeviceEmptyActionButtonStyle: ButtonStyle {
             .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.98)
             .animation(
                 reduceMotion ? nil : .timingCurve(0.25, 0.46, 0.45, 0.94, duration: 0.10),
+                value: configuration.isPressed
+            )
+    }
+}
+
+private struct GlassAddButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .glassEffect(.regular.tint(MainWindowPalette.actionGlassTint), in: Circle())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 1.10 : 1)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
                 value: configuration.isPressed
             )
     }
@@ -2982,7 +3236,7 @@ private struct DevicesPanel: View {
             Spacer()
 
             Menu {
-                Button("Reconnect") { SyncEngine.shared.reconnect() }
+                Button("Reconnect") { SyncEngine.shared.reconnectDevice(device.deviceId) }
                 Button("Remove device", role: .destructive) { deviceToRemove = device }
             } label: {
                 Image("Devicemore").renderingMode(.template).resizable()
@@ -3933,6 +4187,7 @@ private struct MonitorArtwork: View {
 }
 
 private struct SettingsPanel: View {
+    @AppStorage("menuBarActivityAlertsEnabled") private var menuBarActivityAlertsEnabled = true
     @ObservedObject private var identity = AirclipIdentity.shared
     @ObservedObject private var appearanceStore = AppAppearanceStore.shared
     @ObservedObject private var syncModeStore = SyncModeStore.shared
@@ -3941,6 +4196,7 @@ private struct SettingsPanel: View {
     @ObservedObject private var analytics = PrivacyAnalytics.shared
     @ObservedObject private var updateController = AppUpdateController.shared
     @ObservedObject private var downloadLocation = DownloadLocationStore.shared
+    @ObservedObject private var currentWiFiNetwork = CurrentWiFiNetwork.shared
 
     @State private var historyDepth: Int = HistoryRetentionPolicy.selectedIndex()
     @State private var showResetAlert = false
@@ -3962,11 +4218,30 @@ private struct SettingsPanel: View {
                         settingsRow(
                             icon: .sun,
                             iconTint: MainWindowPalette.secondaryText,
-                            iconFill: MainWindowPalette.activeFill,
+                            iconFill: MainWindowPalette.hoverFill,
                             title: "Theme"
                         ) {
                             appearanceChooser
-                                .frame(width: 220)
+                                .frame(width: 180)
+                        }
+                    }
+                }
+
+                settingsSection("Notifications") {
+                    settingsGroup {
+                        settingsRow(
+                            icon: .notification,
+                            iconTint: Color.syncBlue,
+                            iconFill: Color.syncBlue.opacity(0.08),
+                            title: "Clip activity alerts",
+                            subtitle: "Show a preview when items are shared to or received from your Space."
+                        ) {
+                            Toggle("Clip activity alerts", isOn: $menuBarActivityAlertsEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .tint(MainWindowPalette.saved)
+                                .accessibilityLabel("Clip activity alerts")
                         }
                     }
                 }
@@ -3988,11 +4263,11 @@ private struct SettingsPanel: View {
                         settingsRow(
                             icon: .deviceSync,
                             iconTint: Color.syncBlue,
-                            iconFill: Color.syncBlue.opacity(0.12),
-                            title: "Sync"
+                            iconFill: Color.syncBlue.opacity(0.08),
+                            title: "Sync Clipboard"
                         ) {
                             syncModeChooser
-                                .frame(width: 172)
+                                .frame(width: 180)
                         }
                     }
                 }
@@ -4021,7 +4296,7 @@ private struct SettingsPanel: View {
                             title: "Check for Updates",
                             subtitle: updateController.updateStatus ?? "Checks automatically at most once daily.",
                             tint: MainWindowPalette.primaryText,
-                            iconFill: MainWindowPalette.activeFill,
+                            iconFill: MainWindowPalette.hoverFill,
                             hoverFill: MainWindowPalette.hoverFill
                         ) {
                             AppUpdateController.shared.checkForUpdates()
@@ -4030,41 +4305,23 @@ private struct SettingsPanel: View {
                         settingsRow(
                             icon: .shield,
                             iconTint: MainWindowPalette.secondaryText,
-                            iconFill: MainWindowPalette.activeFill,
+                            iconFill: MainWindowPalette.hoverFill,
                             title: "Help improve Airclip",
                             subtitle: "Anonymous feature counts help us improve Airclip. Clipboard content is never shared."
                         ) {
-                            Menu {
-                                Button {
-                                    analytics.isEnabled = true
-                                    analytics.flushIfDue()
-                                } label: {
-                                    if analytics.isEnabled { Label("Allow", systemImage: "checkmark") }
-                                    else { Text("Allow") }
+                            Toggle("", isOn: Binding(
+                                get: { analytics.isEnabled },
+                                set: { enabled in
+                                    analytics.isEnabled = enabled
+                                    if enabled { analytics.flushIfDue() }
                                 }
-                                Button {
-                                    analytics.isEnabled = false
-                                } label: {
-                                    if !analytics.isEnabled { Label("Don't allow", systemImage: "checkmark") }
-                                    else { Text("Don't allow") }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(analytics.isEnabled ? "Allowed" : "Not allowed")
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 9, weight: .semibold))
-                                }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(MainWindowPalette.secondaryText)
-                                .frame(width: 180, alignment: .trailing)
-                            }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .buttonStyle(.plain)
-                            .frame(width: 180, alignment: .trailing)
-                            .accessibilityLabel("Anonymous analytics")
-                            .accessibilityValue(analytics.isEnabled ? "Allowed" : "Not allowed")
-                            .accessibilityHint("Choose whether to share anonymous feature counts")
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .tint(MainWindowPalette.saved)
+                            .accessibilityLabel("Help improve Airclip")
+                            .accessibilityHint("Share anonymous feature counts; clipboard content is never shared")
                         }
                     }
                 }
@@ -4074,9 +4331,9 @@ private struct SettingsPanel: View {
                         SettingsActionRow(
                             icon: .delete,
                             title: "Clear History",
-                            subtitle: "Removes clips and saved items from every device in this space.",
+                            subtitle: "Clear clips and saved items from all devices in this space.",
                             tint: MainWindowPalette.destructive,
-                            iconFill: MainWindowPalette.destructive.opacity(0.12),
+                            iconFill: MainWindowPalette.destructive.opacity(0.08),
                             hoverFill: MainWindowPalette.hoverFill
                         ) {
                             showClearHistoryAlert = true
@@ -4087,7 +4344,7 @@ private struct SettingsPanel: View {
                             title: "Leave Space",
                             subtitle: "Disconnects this Mac and clears Airclip data.",
                             tint: MainWindowPalette.destructive,
-                            iconFill: MainWindowPalette.destructive.opacity(0.12),
+                            iconFill: MainWindowPalette.destructive.opacity(0.08),
                             hoverFill: MainWindowPalette.hoverFill
                         ) {
                             showResetAlert = true
@@ -4367,45 +4624,34 @@ private struct SettingsPanel: View {
     }
 
     private var appearanceChooser: some View {
-        HStack(spacing: 4) {
+        Menu {
             ForEach(AppAppearanceSetting.allCases, id: \.rawValue) { option in
                 Button {
                     appearanceStore.rawValue = option.rawValue
                 } label: {
-                    Text(option.label)
-                        .font(.system(size: 11.5, weight: appearanceStore.rawValue == option.rawValue ? .semibold : .regular))
-                        .foregroundColor(appearanceStore.rawValue == option.rawValue ? MainWindowPalette.primaryText : MainWindowPalette.secondaryText)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(appearanceStore.rawValue == option.rawValue ? Color.segmentSelected : .clear)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(appearanceStore.rawValue == option.rawValue ? MainWindowPalette.divider : .clear, lineWidth: 0.5)
-                                )
-                        )
+                    if appearanceStore.rawValue == option.rawValue {
+                        Label(option.label == "System" ? "System (Default)" : option.label, systemImage: "checkmark")
+                    } else {
+                        Text(option.label == "System" ? "System (Default)" : option.label)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.clear)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.borderDefault, lineWidth: 0.5)
-                )
-        )
-        .animation(.easeOut(duration: 0.12), value: appearanceStore.rawValue)
+        label: {
+            settingsMenuLabel(appearanceStore.setting.label == "System" ? "System (Default)" : appearanceStore.setting.label)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Theme")
+        .accessibilityValue(appearanceStore.setting.label)
     }
 
     private var downloadLocationMenuRow: some View {
         settingsRow(
             icon: .fileDownload,
             iconTint: MainWindowPalette.secondaryText,
-            iconFill: MainWindowPalette.activeFill,
+            iconFill: MainWindowPalette.hoverFill,
             title: "Download location",
             subtitle: downloadLocation.displayPath
         ) {
@@ -4429,8 +4675,9 @@ private struct SettingsPanel: View {
                         .font(.system(size: 13))
                         .foregroundColor(MainWindowPalette.secondaryText)
                         .lineLimit(1)
-                    AirclipIcon(.chevronDown, size: 12)
-                        .foregroundColor(MainWindowPalette.secondaryText)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(MainWindowPalette.tertiaryText)
                 }
                 .frame(width: 180, alignment: .trailing)
             }
@@ -4461,45 +4708,32 @@ private struct SettingsPanel: View {
     }
 
     private var syncModeChooser: some View {
-        HStack(spacing: 4) {
+        Menu {
             ForEach(SyncMode.allCases, id: \.rawValue) { mode in
                 Button {
                     syncModeStore.setMode(mode)
                 } label: {
-                    Text(mode.label)
-                        .font(.system(size: 11.5, weight: syncModeStore.mode == mode ? .semibold : .regular))
-                        .foregroundColor(syncModeStore.mode == mode ? MainWindowPalette.primaryText : MainWindowPalette.secondaryText)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(syncModeStore.mode == mode ? Color.segmentSelected : .clear)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(syncModeStore.mode == mode ? MainWindowPalette.divider : .clear, lineWidth: 0.5)
-                                )
-                        )
+                    if syncModeStore.mode == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.clear)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.borderDefault, lineWidth: 0.5)
-                )
-        )
-        .animation(.easeOut(duration: 0.12), value: syncModeStore.mode)
+        label: { settingsMenuLabel(syncModeStore.mode.label) }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sync Clipboard")
+        .accessibilityValue(syncModeStore.mode.label)
     }
 
     private var encryptionRow: some View {
         settingsRow(
             icon: .encryption,
             iconTint: MainWindowPalette.saved,
-            iconFill: MainWindowPalette.saved.opacity(0.12),
+            iconFill: MainWindowPalette.saved.opacity(0.08),
             title: "End-to-end encrypted",
             subtitle: "Clipboard data is encrypted before leaving this device."
         ) {
@@ -4516,27 +4750,46 @@ private struct SettingsPanel: View {
         settingsRow(
             icon: .wifi,
             iconTint: Color(hex: "#669C6C"),
-            iconFill: Color(hex: "#669C6C").opacity(0.12),
-            title: "Wi-Fi network name",
-            subtitle: "Allow Location Services so Airclip can show your current Wi-Fi."
+            iconFill: Color(hex: "#669C6C").opacity(0.08),
+            title: "Network name permission",
+            subtitle: "Allow Location access so Airclip can show the current Wi-Fi name on the Devices screen."
         ) {
-            Button("Open Settings") {
-                openLocationServicesSettings()
+            if currentWiFiNetwork.hasLocationPermission {
+                Text("Allowed")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(MainWindowPalette.secondaryText)
+                    .frame(width: 72, alignment: .trailing)
+            } else if currentWiFiNetwork.canRequestLocationPermission {
+                Button("Allow") {
+                    currentWiFiNetwork.requestAccessAndRefresh()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(MainWindowPalette.primaryText)
+                .frame(width: 72, alignment: .trailing)
+                .accessibilityHint("Requests Location access to show the current Wi-Fi name")
+            } else {
+                Text("Not allowed")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(MainWindowPalette.tertiaryText)
+                    .frame(width: 72, alignment: .trailing)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundColor(MainWindowPalette.primaryText)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.borderDefault, lineWidth: 0.5)
-                    )
-            )
         }
+    }
+
+    private func settingsMenuLabel(_ value: String, width: CGFloat = 180) -> some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Text(value)
+                .font(.system(size: 13))
+                .foregroundColor(MainWindowPalette.secondaryText)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(MainWindowPalette.tertiaryText)
+        }
+        .frame(width: width, height: 30, alignment: .trailing)
+        .contentShape(Rectangle())
     }
 
     // ── Section label ─────────────────────────────────────────────────────────
@@ -4569,7 +4822,7 @@ private struct SettingsPanel: View {
         settingsRow(
             icon: .clock,
             iconTint: MainWindowPalette.secondaryText,
-            iconFill: MainWindowPalette.activeFill,
+            iconFill: MainWindowPalette.hoverFill,
             title: "Keep history for"
         ) {
             Menu {
@@ -4588,20 +4841,11 @@ private struct SettingsPanel: View {
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(historyOptions[historyDepth])
-                        .font(.system(size: 13))
-                        .foregroundColor(MainWindowPalette.secondaryText)
-                    AirclipIcon(.chevronDown, size: 12)
-                        .foregroundColor(MainWindowPalette.secondaryText)
-                }
-                .frame(width: 140, alignment: .trailing)
-            }
+            } label: { settingsMenuLabel(historyOptions[historyDepth], width: 180) }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
-            .frame(width: 140, alignment: .trailing)
+            .frame(width: 180, alignment: .trailing)
         }
     }
 
@@ -4615,18 +4859,6 @@ private struct SettingsPanel: View {
 
     private func bundleValue(_ key: String) -> String {
         Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "—"
-    }
-
-    private func openLocationServicesSettings() {
-        CurrentWiFiNetwork.shared.requestAccessAndRefresh()
-        let urls = [
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices",
-            "x-apple.systempreferences:com.apple.preference.security"
-        ]
-        for rawURL in urls {
-            guard let url = URL(string: rawURL), NSWorkspace.shared.open(url) else { continue }
-            return
-        }
     }
 
     // ── Row helpers ───────────────────────────────────────────────────────────
@@ -4928,7 +5160,7 @@ private struct SettingsConfirmationButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.custom("Beary", size: 15))
+            .font(.system(size: 15, weight: .medium))
             .foregroundColor(foreground)
             .frame(maxWidth: .infinity)
             .frame(height: 44)

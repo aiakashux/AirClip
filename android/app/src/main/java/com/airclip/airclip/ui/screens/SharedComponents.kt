@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -78,35 +79,99 @@ fun AirclipSheetHandle() {
 @Composable
 fun AirclipEmptyState(
     @DrawableRes iconRes: Int,
-    text: String,
+    title: String,
+    message: String,
     modifier: Modifier = Modifier,
-    textColor: Color? = null,
+    @DrawableRes badgeIconRes: Int? = null,
+    actionTitle: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     val c = LocalAirclipColors.current
     Column(
         modifier = modifier
-            .fillMaxSize()
-            .offset(y = 40.dp)
-            .padding(horizontal = 40.dp),
+            .fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = Color.Unspecified,
-            modifier = Modifier.size(68.dp),
-        )
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            fontWeight = FontWeight.Normal,
-            color = textColor ?: c.textSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(283.dp),
-        )
+        Column(
+            modifier = Modifier.widthIn(max = 300.dp).padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(56.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bgElevated)
+                        .border(0.5.dp, c.borderSubtle, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+
+                badgeIconRes?.let { badge ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 4.dp, y = 4.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(c.bgBase)
+                            .border(0.5.dp, c.borderSubtle, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(badge),
+                            contentDescription = null,
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    message,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = c.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            if (actionTitle != null && onAction != null) {
+                OutlinedButton(
+                    onClick = onAction,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
+                ) {
+                    Text(actionTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            }
+        }
     }
 }
 

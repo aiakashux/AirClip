@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.airclip.airclip.crypto.KeyManager
 import com.airclip.airclip.crypto.SealedBox
@@ -25,9 +26,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -37,6 +42,15 @@ data class FileTransferStatus(
     val total: Long,
     val error: String? = null,
     val temporaryPreview: Boolean = false,
+)
+
+data class SyncActivityNotice(
+    val id: Long,
+    val kind: String,
+    val title: String,
+    val senderName: String? = null,
+    val received: Boolean,
+    val record: ClipItemRecord,
 )
 
 const val FILE_PREVIEW_MAX_BYTES = 3L * 1024L * 1024L
@@ -61,6 +75,36 @@ object SyncEngine {
     val fileTransfers: StateFlow<Map<String, FileTransferStatus>> = _fileTransfers
     private val _remoteInsertionId = MutableStateFlow<String?>(null)
     val remoteInsertionId: StateFlow<String?> = _remoteInsertionId
+    private val _activityNotice = MutableStateFlow<SyncActivityNotice?>(null)
+    val activityNotice: StateFlow<SyncActivityNotice?> = _activityNotice
+    private val activityNoticeSequence = AtomicLong(0L)
+
+    private fun showActivityNotice(record: ClipItemRecord, received: Boolean) {
+        val isFileOrImage = record.kind == ClipKind.FILE.name || record.kind == ClipKind.IMAGE.name
+        if (!received && !isFileOrImage) return
+        val fileKind = record.file?.mimeType.orEmpty().let { mime ->
+            when {
+                mime.startsWith("audio/") -> "AUDIO"
+                mime.startsWith("video/") -> "VIDEO"
+                else -> null
+            }
+        }
+        val displayKind = fileKind ?: record.kind
+        val title = when (record.kind) {
+            ClipKind.FILE.name -> record.file?.name ?: record.contentText ?: record.preview
+            ClipKind.IMAGE.name -> record.contentText?.takeIf { it.isNotBlank() } ?: record.imageFileName ?: "Image"
+            ClipKind.COLOR.name -> record.contentText ?: record.preview
+            else -> record.contentText ?: record.preview
+        }.ifBlank { "Shared with your space" }
+        val sender = if (received) {
+            AirclipIdentity.pairedDevices[record.fromDeviceId]?.deviceName ?: "A device"
+        } else null
+        _activityNotice.value = SyncActivityNotice(activityNoticeSequence.incrementAndGet(), displayKind, title, sender, received, record)
+    }
+
+    fun clearActivityNotice(id: Long) {
+        if (_activityNotice.value?.id == id) _activityNotice.value = null
+    }
 
     val connectedPeerCount: StateFlow<Int> = PeerManager.connectedCount
 
@@ -69,14 +113,20 @@ object SyncEngine {
     private var httpClient: OkHttpClient? = null
 
     private val suppressedClipboardHashes = ConsumableHashSet()
+    private val foregroundCaptureMutex = Mutex()
     private val lifecycleGate = SyncEngineLifecycleGate()
     private var connectJob: Job? = null
     private var peerCountJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var peerRecoveryJob: Job? = null
     private var discoveryRefreshJob: Job? = null
     private var networkRefreshJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var localActivityMs: Long = 0L
+    private val intentionalPeerDisconnects = ConcurrentHashMap.newKeySet<String>()
+    private data class HistoryPushStamp(val connectionId: String, val startedAtMs: Long)
+    private val historyPushStamps = ConcurrentHashMap<String, HistoryPushStamp>()
+    private val activeHistoryPushes = ConcurrentHashMap.newKeySet<String>()
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -132,6 +182,21 @@ object SyncEngine {
             pushHistoryMutationsToPeer(peer)
             pushHistoryToPeer(peer)
             pushLocalActivityToPeer(peer)
+        }
+        PeerManager.onAuthenticatedPeerDisconnected = { deviceId ->
+            if (!intentionalPeerDisconnects.remove(deviceId)) {
+                peerRecoveryJob?.cancel()
+                if (lifecycleGate.isConnectRequested()) {
+                    peerRecoveryJob = scope.launch {
+                        // Let the socket close and NSD remove any stale service record first.
+                        delay(750)
+                        if (lifecycleGate.isConnectRequested()) {
+                            Log.d(TAG, "Peer $deviceId disconnected; refreshing discovery")
+                            refreshConnections()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -203,6 +268,8 @@ object SyncEngine {
         peerCountJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        peerRecoveryJob?.cancel()
+        peerRecoveryJob = null
         discoveryRefreshJob?.cancel()
         discoveryRefreshJob = null
         networkRefreshJob?.cancel()
@@ -211,6 +278,7 @@ object SyncEngine {
         appContext?.let { LanBrowser.stop(it) }
         LanServer.stop()
         PeerManager.disconnectAll()
+        historyPushStamps.clear()
         Log.d(TAG, "SyncEngine disconnected")
     }
 
@@ -271,6 +339,14 @@ object SyncEngine {
         connect()
     }
 
+    /** Reconnect one paired device without interrupting other healthy peers. */
+    fun reconnectDevice(deviceId: String) {
+        if (!lifecycleGate.isConnectRequested() || deviceId !in AirclipIdentity.pairedDevices) return
+        if (PeerManager.hasPeer(deviceId)) intentionalPeerDisconnects.add(deviceId)
+        PeerManager.disconnectDevice(deviceId)
+        refreshConnections()
+    }
+
     suspend fun awaitConnectedPeer(timeoutMs: Long = 2_000L): Boolean {
         if (PeerManager.connectedCount.value > 0) return true
         return withTimeoutOrNull(timeoutMs) {
@@ -306,7 +382,20 @@ object SyncEngine {
         }
     }
 
-    suspend fun sendClipAndWait(text: String): Boolean {
+    /** A focus change is a clipboard read, not a new copy event. */
+    suspend fun captureCurrentClipboardIfNew(text: String): Boolean = foregroundCaptureMutex.withLock {
+        val ctx = appContext ?: return@withLock false
+        val history = _clipHistory.value.ifEmpty {
+            runCatching { ClipHistoryStore.load(ctx) }.getOrElse {
+                Log.e(TAG, "Clipboard capture deferred because history could not be read", it)
+                return@withLock false
+            }
+        }
+        if (!ForegroundCapturePolicy.shouldCapture(text, history)) return@withLock false
+        sendClipAndWait(text)
+    }
+
+    suspend fun sendClipAndWait(text: String, sourceAppName: String? = null, explicitShare: Boolean = false): Boolean {
         if (!Prefs.syncMode.allowsManualSend) {
             Log.d(TAG, "Clip send blocked by sync mode")
             return false
@@ -324,6 +413,7 @@ object SyncEngine {
                 preview = text.take(40),
                 contentText = text,
                 kind = detectClipKind(text).name,
+                sourceAppName = sourceAppName,
             )
             appContext?.let { ctx ->
                 val updated = ClipHistoryStore.merge(ctx, listOf(record))
@@ -338,6 +428,7 @@ object SyncEngine {
                     WidgetState.notifyWidgets(ctx)
                 }
                 Log.d(TAG, "Clip sent hash=${hash.take(12)} len=${text.length} peers=$peers")
+                if (explicitShare) showActivityNotice(record, received = false)
             } else {
                 Log.d(TAG, "Clip saved locally (no peers) hash=${hash.take(12)}")
             }
@@ -354,7 +445,7 @@ object SyncEngine {
         }
     }
 
-    suspend fun sendImageClipAndWait(label: String, imageDataBase64: String): Boolean {
+    suspend fun sendImageClipAndWait(label: String, imageDataBase64: String, sourceAppName: String? = null): Boolean {
         if (!Prefs.syncMode.allowsManualSend) {
             Log.d(TAG, "Image clip send blocked by sync mode")
             return false
@@ -373,6 +464,7 @@ object SyncEngine {
                 contentText = displayText,
                 kind = ClipKind.IMAGE.name,
                 imageDataBase64 = imageDataBase64,
+                sourceAppName = sourceAppName,
             )
             appContext?.let { ctx ->
                 val updated = ClipHistoryStore.merge(ctx, listOf(record))
@@ -388,6 +480,7 @@ object SyncEngine {
                     WidgetState.notifyWidgets(ctx)
                 }
                 Log.d(TAG, "Image clip sent hash=${hash.take(12)} peers=$peers")
+                showActivityNotice(record, received = false)
             } else {
                 Log.d(TAG, "Image clip saved locally (no peers) hash=${hash.take(12)}")
             }
@@ -404,7 +497,7 @@ object SyncEngine {
         }
     }
 
-    suspend fun sendFileClipAndWait(file: FileClipMetadata, sourcePath: String): Boolean {
+    suspend fun sendFileClipAndWait(file: FileClipMetadata, sourcePath: String, sourceAppName: String? = null): Boolean {
         if (!Prefs.syncMode.allowsManualSend) return false
         val source = File(sourcePath)
         if (!source.isFile || source.length() != file.size) return false
@@ -419,6 +512,7 @@ object SyncEngine {
             kind = ClipKind.FILE.name,
             file = file,
             sourceFilePath = sourcePath,
+            sourceAppName = sourceAppName,
         )
         appContext?.let { ctx ->
             _clipHistory.value = ClipHistoryStore.merge(ctx, listOf(record))
@@ -429,6 +523,7 @@ object SyncEngine {
                 record.messageId, record.timestampMs, record.fromDeviceId,
                 type = "file_clip",
             )
+            showActivityNotice(record, received = false)
         }
         return true
     }
@@ -648,6 +743,7 @@ object SyncEngine {
                     kind         = payload.kind.name,
                     imageDataBase64 = payload.imageDataBase64,
                     file = payload.file,
+                    sourceAppName = payload.sourceAppName,
                 )
                 val shouldAutoDownload = payload.kind == ClipKind.FILE &&
                     record.file?.size?.let { it <= FILE_AUTO_DOWNLOAD_MAX_BYTES } == true
@@ -661,6 +757,7 @@ object SyncEngine {
                 val updated = ClipHistoryStore.merge(ctx, listOf(record))
                 _remoteInsertionId.value = messageId
                 _clipHistory.value = updated
+                showActivityNotice(record, received = true)
                 if (shouldAutoDownload) downloadFile(record)
                 scope.launch {
                     delay(350)
@@ -693,6 +790,11 @@ object SyncEngine {
     ) {
         val km  = keyManager ?: return
         val ctx = appContext  ?: return
+        if (_clipHistory.value.any { record ->
+                record.messageId == msgId &&
+                    (record.kind != ClipKind.IMAGE.name || record.imageFileName != null) &&
+                    (record.kind == ClipKind.FILE.name || record.contentText != null)
+            }) return
         scope.launch {
             try {
                 val plain = SealedBox.decryptForSelf(
@@ -713,9 +815,10 @@ object SyncEngine {
                     kind         = payload.kind.name,
                     imageDataBase64 = payload.imageDataBase64,
                     file = payload.file,
+                    sourceAppName = payload.sourceAppName,
                 )
                 val updated = ClipHistoryStore.merge(ctx, listOf(record))
-                _clipHistory.value = updated
+                if (updated != _clipHistory.value) _clipHistory.value = updated
                 Log.d(TAG, "History clip merged from ${fromDeviceId.take(8)}")
             } catch (e: Exception) {
                 Log.w(TAG, "processHistoryClip error: ${e.message}")
@@ -749,11 +852,26 @@ object SyncEngine {
 
     private fun pushHistoryToPeer(peer: com.airclip.airclip.lan.Peer) {
         val ctx = appContext ?: return
+        if (!activeHistoryPushes.add(peer.connectionId)) return
+        val now = SystemClock.elapsedRealtime()
+        val previous = historyPushStamps[peer.deviceId]
+        if (!HistoryTransferPolicy.shouldStartPush(
+                peer.connectionId, previous?.connectionId, now, previous?.startedAtMs ?: 0L
+            )) {
+            activeHistoryPushes.remove(peer.connectionId)
+            return
+        }
+        historyPushStamps[peer.deviceId] = HistoryPushStamp(peer.connectionId, now)
         scope.launch {
             try {
                 val items = ClipHistoryStore.backfill(ClipHistoryStore.load(ctx))
                 for (record in items) {
+                    if (PeerManager.connectedPeersSnapshot().none { it.connectionId == peer.connectionId }) break
                     val transferableRecord = ImageClipboard.withInlineData(ctx, record)
+                    if (transferableRecord == null) {
+                        Log.w(TAG, "Skipping unavailable or oversized history image ${record.messageId.take(8)}")
+                        continue
+                    }
                     val plain = ClipboardWirePayload.encode(transferableRecord).toByteArray(Charsets.UTF_8)
                     val enc = SealedBox.encryptForRecipient(plain, peer.publicKey)
                     val json = PeerManager.gson.toJson(
@@ -767,10 +885,13 @@ object SyncEngine {
                         )
                     )
                     peer.send(json)
+                    delay(if (record.kind == ClipKind.IMAGE.name) 100 else 1)
                 }
                 Log.d(TAG, "History backfill pushed to ${peer.deviceId.take(8)} count=${items.size}")
             } catch (e: Exception) {
                 Log.w(TAG, "pushHistoryToPeer error for ${peer.deviceId.take(8)}: ${e.message}")
+            } finally {
+                activeHistoryPushes.remove(peer.connectionId)
             }
         }
     }
@@ -830,7 +951,9 @@ object SyncEngine {
 
     fun loadHistory(context: Context) {
         scope.launch {
-            _clipHistory.value = ClipHistoryStore.load(context)
+            runCatching { ClipHistoryStore.load(context) }
+                .onSuccess { _clipHistory.value = it }
+                .onFailure { Log.e(TAG, "History load failed; existing data was kept", it) }
         }
     }
 
@@ -846,7 +969,12 @@ object SyncEngine {
         val throughMs = System.currentTimeMillis()
         HistoryMutationStore.recordClear(context, throughMs)
         scope.launch {
-            _clipHistory.value = ClipHistoryStore.clearThrough(context, throughMs)
+            _clipHistory.value = runCatching { ClipHistoryStore.clearThrough(context, throughMs) }
+                .getOrElse {
+                    Log.w(TAG, "Clearing unreadable history after explicit Clear History", it)
+                    ClipHistoryStore.clear(context)
+                    emptyList()
+                }
             PeerManager.broadcastHistoryClear(throughMs)
         }
     }

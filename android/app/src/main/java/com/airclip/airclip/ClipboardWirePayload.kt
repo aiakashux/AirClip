@@ -8,6 +8,7 @@ internal data class DecodedClipboardPayload(
     val kind: ClipKind,
     val imageDataBase64: String? = null,
     val file: FileClipMetadata? = null,
+    val sourceAppName: String? = null,
 )
 
 internal fun FileClipMetadata.isSafeForTransfer(): Boolean =
@@ -26,6 +27,7 @@ internal object ClipboardWirePayload {
                 "text" to record.displayText,
                 "imageDataBase64" to record.imageDataBase64,
                 "file" to record.file,
+                "sourceAppName" to record.sourceAppName,
             )
         )
 
@@ -42,6 +44,11 @@ internal object ClipboardWirePayload {
         val file = packet?.get("file")?.takeIf { it.isJsonObject }?.let {
             runCatching { gson.fromJson(it, FileClipMetadata::class.java) }.getOrNull()
         }
+        val sourceAppName = packet?.get("sourceAppName")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         if (file != null && !file.isSafeForTransfer() || kindRaw.equals("file", ignoreCase = true) && file == null) {
             return DecodedClipboardPayload(text = text.orEmpty(), kind = ClipKind.TEXT)
@@ -54,6 +61,7 @@ internal object ClipboardWirePayload {
                 kind = kind,
                 imageDataBase64 = imageDataBase64,
                 file = file,
+                sourceAppName = sourceAppName,
             )
         }
 

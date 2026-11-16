@@ -11,7 +11,6 @@ final class LanBrowser {
 
     private var browser: NWBrowser?
     private var hotspotFallbackTimer: Timer?
-    private var visiblePeerCount = 0
 
     private init() {}
 
@@ -63,7 +62,6 @@ final class LanBrowser {
         browser = nil
         hotspotFallbackTimer?.invalidate()
         hotspotFallbackTimer = nil
-        visiblePeerCount = 0
         // Clear the endpoint cache so stale entries don't linger after disconnect.
         // (New entries are populated on next start/discovery.)
         ResolvedEndpointCache.shared.clear()
@@ -86,7 +84,6 @@ final class LanBrowser {
             ResolvedEndpointCache.shared.put(name, endpoint: result.endpoint)
             PeerManager.shared.connectIfNeeded(to: result.endpoint, peerHint: name)
         }
-        visiblePeerCount = visibleIds.intersection(AirclipIdentity.shared.pairedDevices.keys).count
         probeHotspotGatewayIfNeeded()
 
         // Remove endpoints that have disappeared from mDNS.
@@ -101,15 +98,18 @@ final class LanBrowser {
             let identity = "\($0.platform) \($0.deviceName)".lowercased()
             return identity.contains("android") || identity.contains("oneplus") || identity.contains("pixel") || identity.contains("samsung")
         }
+        let isAndroidPeerConnected = androidDevice.map {
+            PeerManager.shared.connectedDeviceIds.contains($0.deviceId)
+        } ?? false
         guard HotspotFallbackPolicy.shouldProbeDefaultGateway(
-            visiblePeerCount: visiblePeerCount,
-            connectedPeerCount: PeerManager.shared.connectedCount,
+            isAndroidPeerConnected: isAndroidPeerConnected,
             hasPairedAndroidDevice: androidDevice != nil
         ), let androidDevice, let gateway = Self.defaultGateway() else { return }
 
         PeerManager.shared.connectIfNeeded(
             to: .hostPort(host: NWEndpoint.Host(gateway), port: AppConfig.lanPort),
-            peerHint: androidDevice.deviceId
+            peerHint: androidDevice.deviceId,
+            viaHotspotFallback: true
         )
     }
 

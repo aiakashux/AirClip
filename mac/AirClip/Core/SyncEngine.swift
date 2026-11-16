@@ -348,13 +348,24 @@ final class SyncEngine: ObservableObject {
         connect()
     }
 
+    /// Reconnect one paired device without interrupting other healthy peers.
+    func reconnectDevice(_ deviceId: String) {
+        guard AirclipIdentity.shared.isPaired,
+              SyncModeStore.shared.mode.keepsLanServiceRunning,
+              AirclipIdentity.shared.pairedDevices[deviceId] != nil
+        else { return }
+
+        PeerManager.shared.disconnectDevice(deviceId)
+        PeerManager.shared.refreshDiscovery()
+    }
+
     private func refreshDiscovery() {
         PeerManager.shared.refreshDiscovery()
     }
 
     // MARK: - Outbound
 
-    func sendClipboard(packet: ClipboardPacket, prepared: Bool = false, isSaved: Bool = false) {
+    func sendClipboard(packet: ClipboardPacket, prepared: Bool = false, isSaved: Bool = false, isExplicitShare: Bool = false) {
         guard SyncModeStore.shared.mode.allowsOutboundSync else { return }
         if packet.kind == .file, !prepared, let id = packet.file?.id {
             Task {
@@ -365,7 +376,7 @@ final class SyncEngine: ObservableObject {
                 if let thumbnail = await FileClipSource.thumbnail(for: id) {
                     enriched.file?.thumbnailBase64 = thumbnail.base64EncodedString()
                 }
-                sendClipboard(packet: enriched, prepared: true, isSaved: isSaved)
+                sendClipboard(packet: enriched, prepared: true, isSaved: isSaved, isExplicitShare: isExplicitShare)
             }
             return
         }
@@ -386,6 +397,10 @@ final class SyncEngine: ObservableObject {
             timestampMs: Int64(timestamp.timeIntervalSince1970 * 1000),
             fromDeviceId: myId
         )
+        if PeerManager.shared.connectedCount > 0,
+           packet.kind == .file || packet.kind == .image || isExplicitShare {
+            StatusBarController.shared.showClipActivity(received: false, item: packet)
+        }
     }
 
     // MARK: - Inbound
@@ -430,6 +445,8 @@ final class SyncEngine: ObservableObject {
                 clipboardMonitor?.markRemoteUpdateStart()
                 ClipboardCapture.write(packet, to: NSPasteboard.general)
             }
+            let senderName = AirclipIdentity.shared.pairedDevices[fromDeviceId]?.deviceName
+            StatusBarController.shared.showClipActivity(received: true, item: packet, senderName: senderName)
             PrivacyAnalytics.shared.record(.firstTransfer)
         } catch {
             PrivacyAnalytics.shared.record(.transferFailure)
@@ -799,7 +816,7 @@ enum ManualClipboardSender {
             return
         }
 
-        SyncEngine.shared.sendClipboard(packet: packet)
+        SyncEngine.shared.sendClipboard(packet: packet, isExplicitShare: true)
     }
 
 }

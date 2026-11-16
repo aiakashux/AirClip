@@ -232,6 +232,10 @@ object LanBrowser {
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (!com.airclip.airclip.HistoryTransferPolicy.canParseMessage(text.length)) {
+                Log.w(TAG, "Ignoring oversized peer message (${text.length} chars)")
+                return
+            }
             if (authenticated) handleMessage(webSocket, text)
             else               handleAuthOk(webSocket, text)
         }

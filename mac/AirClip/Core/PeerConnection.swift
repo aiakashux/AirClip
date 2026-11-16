@@ -4,6 +4,65 @@ import AppKit
 import SwiftData
 import CoreWLAN
 
+enum HistoryPushPolicy {
+    static let minimumInterval: TimeInterval = 30
+    static let maxInlineImageBytes = 2 * 1024 * 1024
+    static let maxWireMessageBytes = 8 * 1024 * 1024
+
+    static func shouldStart(now: TimeInterval, lastStartedAt: TimeInterval?) -> Bool {
+        guard let lastStartedAt else { return true }
+        return now - lastStartedAt >= minimumInterval
+    }
+
+    static func canInlineImage(_ byteCount: Int) -> Bool {
+        byteCount >= 0 && byteCount <= maxInlineImageBytes
+    }
+}
+
+private struct HistoryTransferSnapshot: Sendable {
+    let id: String
+    let kindRaw: String
+    let text: String
+    let imageData: Data?
+    let fileMetadataData: Data?
+    let timestampMs: Int64
+    let fromDeviceId: String
+
+    @MainActor init(item: ClipboardItem) {
+        id = item.id.uuidString
+        kindRaw = item.kindRaw
+        text = item.text
+        imageData = item.imageData
+        fileMetadataData = item.fileMetadataData
+        timestampMs = Int64(item.receivedAt.timeIntervalSince1970 * 1000)
+        fromDeviceId = item.fromDeviceId
+    }
+
+    func encryptedFrame(publicKey: String) -> Data? {
+        if let imageData, !HistoryPushPolicy.canInlineImage(imageData.count) { return nil }
+        let kind = (ClipType(rawValue: kindRaw) ?? ClipType.detect(text)).clipboardKind
+        let file = fileMetadataData.flatMap { try? JSONDecoder().decode(FileClipMetadata.self, from: $0) }
+        let packet = ClipboardPacket(kind: kind, text: text, imageData: imageData, file: file)
+        if kind == .image,
+           let imageDataBase64 = packet.imageDataBase64,
+           imageDataBase64.utf8.count > (HistoryPushPolicy.maxInlineImageBytes * 4 / 3 + 4) {
+            return nil
+        }
+        guard let plaintext = (try? JSONEncoder().encode(packet)) ?? text.data(using: .utf8),
+              let (ciphertext, nonce) = try? CryptoManager.encryptHistoryData(
+                plaintext, recipientPublicKeyBase64: publicKey
+              ) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: [
+            "type": kind == .file ? "history_file_clip" : "history_clip",
+            "ciphertext": ciphertext.base64EncodedString(),
+            "nonce": nonce.base64EncodedString(),
+            "ts": "\(timestampMs)",
+            "msg_id": id,
+            "from_device_id": fromDeviceId,
+        ])
+    }
+}
+
 /// A single WebSocket connection to a LAN peer.
 ///
 /// Lifecycle:
@@ -22,6 +81,8 @@ final class PeerConnection {
 
     private let connection: NWConnection
     private var isClosed = false
+    private var historyPushTask: Task<Void, Never>?
+    private var lastHistoryPushAt: TimeInterval?
     private(set) var lastHeartbeatAckAt = ProcessInfo.processInfo.systemUptime
 
     init(connection: NWConnection, isIncoming: Bool) {
@@ -70,6 +131,8 @@ final class PeerConnection {
     // MARK: - Message dispatch
 
     private func handleMessage(_ data: Data) {
+        guard !isClosed else { return }
+        guard data.count <= HistoryPushPolicy.maxWireMessageBytes else { return }
         guard
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = json["type"] as? String
@@ -150,7 +213,7 @@ final class PeerConnection {
         ]
         if let ssid = currentSSID() { reply["ssid"] = ssid }
         sendJSON(reply)
-        PeerManager.shared.registerPeer(self)
+        guard PeerManager.shared.registerPeer(self) else { return }
         AirclipIdentity.shared.touchDevice(peerId, wifiNetwork: json["ssid"] as? String)
         pushHistoryMutationsToPeer()
         pushHistoryToPeer(publicKey: peerPubKey)
@@ -181,7 +244,7 @@ final class PeerConnection {
                 wifiNetwork: wifiNetwork ?? existingDevice?.wifiNetwork
             )
         )
-        PeerManager.shared.registerPeer(self)
+        guard PeerManager.shared.registerPeer(self) else { return }
         AirclipIdentity.shared.touchDevice(peerId, wifiNetwork: json["ssid"] as? String)
         pushHistoryMutationsToPeer()
         pushHistoryToPeer(publicKey: peerPk)
@@ -389,25 +452,35 @@ final class PeerConnection {
     /// Send the locally retained clipboard history to an authenticated peer.
     /// Each item is individually encrypted for the peer's public key.
     private func pushHistoryToPeer(publicKey: String) {
-        let ctx = LocalHistoryStore.shared.container.mainContext
-        let descriptor = FetchDescriptor<ClipboardItem>(
-            sortBy: [SortDescriptor(\.receivedAt, order: .reverse)]
-        )
-        guard let items = try? ctx.fetch(descriptor) else { return }
-        for item in items.prefix(LocalHistoryStore.maxItems) {
-            guard let (ct, nonce) = try? CryptoManager.shared.encrypt(
-                plaintext: item.clipboardPacket.encodedJSONString() ?? item.text,
-                recipientPublicKeyBase64: publicKey
-            ) else { continue }
-            let tsMs = Int64(item.receivedAt.timeIntervalSince1970 * 1000)
-            sendJSON([
-                "type":           item.clipType == .file ? "history_file_clip" : "history_clip",
-                "ciphertext":     ct.base64EncodedString(),
-                "nonce":          nonce.base64EncodedString(),
-                "ts":             "\(tsMs)",
-                "msg_id":         item.id.uuidString,
-                "from_device_id": item.fromDeviceId,
-            ])
+        guard historyPushTask == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard HistoryPushPolicy.shouldStart(now: now, lastStartedAt: lastHistoryPushAt) else { return }
+        lastHistoryPushAt = now
+        historyPushTask = Task { [weak self] in
+            guard let self else { return }
+            await self.sendHistoryPages(publicKey: publicKey)
+            self.historyPushTask = nil
+        }
+    }
+
+    private func sendHistoryPages(publicKey: String) async {
+        let context = LocalHistoryStore.shared.container.mainContext
+        for offset in 0..<LocalHistoryStore.maxItems {
+            guard !isClosed, !Task.isCancelled else { return }
+            var descriptor = FetchDescriptor<ClipboardItem>(
+                sortBy: [SortDescriptor(\.receivedAt, order: .reverse)]
+            )
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = 1
+            guard let item = (try? context.fetch(descriptor))?.first else { return }
+            let snapshot = HistoryTransferSnapshot(item: item)
+            if let imageData = snapshot.imageData,
+               !HistoryPushPolicy.canInlineImage(imageData.count) { continue }
+            let frame = await Task.detached(priority: .utility) {
+                snapshot.encryptedFrame(publicKey: publicKey)
+            }.value
+            guard !isClosed, !Task.isCancelled else { return }
+            if let frame, !(await sendHistoryFrame(frame)) { return }
         }
     }
 
@@ -523,9 +596,24 @@ final class PeerConnection {
         )
     }
 
+    /// Wait for Network.framework to consume each frame before preparing the next one.
+    private func sendHistoryFrame(_ data: Data) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "airclip-history", metadata: [meta])
+            connection.send(content: data, contentContext: context, isComplete: true,
+                            completion: .contentProcessed { [weak self] error in
+                if error != nil { Task { @MainActor [weak self] in self?.close() } }
+                continuation.resume(returning: error == nil)
+            })
+        }
+    }
+
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        historyPushTask?.cancel()
+        historyPushTask = nil
         connection.cancel()
         PeerManager.shared.removePeer(id: id)
     }

@@ -10,7 +10,7 @@ private const val KEY_SYNC_MODE = "sync_mode"
 private const val KEY_APPEARANCE = "appearance_setting"
 private const val KEY_HISTORY_DEPTH = "history_depth"
 private const val KEY_HISTORY_DEPTH_VERSION = "history_depth_version"
-private const val HISTORY_DEPTH_VERSION = 4
+private const val HISTORY_DEPTH_VERSION = 5
 private const val DEFAULT_HISTORY_DEPTH = 2
 private const val KEY_ANALYTICS_ENABLED = "analytics_enabled"
 private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
@@ -34,7 +34,7 @@ enum class AppAppearanceSetting(val label: String) {
  * Call [init] once in [MainViewModel]'s init block before reading properties.
  */
 object Prefs {
-    val historyRetentionDays = listOf(1, 3, 7, 15, 0)
+    val historyRetentionDays = listOf(1, 3, 7, 15, 30, 0)
 
     private lateinit var sp: SharedPreferences
     val isInitialized: Boolean
@@ -126,9 +126,9 @@ internal fun migratedHistoryDepth(stored: Int?, version: Int): Int {
         stored.coerceIn(0, Prefs.historyRetentionDays.lastIndex)
     }
 
-    return if (version < HISTORY_DEPTH_VERSION && previousValue == 4) {
-        DEFAULT_HISTORY_DEPTH
-    } else {
-        previousValue
+    return when {
+        version < 4 && previousValue == 4 -> DEFAULT_HISTORY_DEPTH
+        version == 4 && previousValue == 4 -> 5 // Preserve the old Forever choice after adding 30 days.
+        else -> previousValue.coerceIn(0, Prefs.historyRetentionDays.lastIndex)
     }
 }

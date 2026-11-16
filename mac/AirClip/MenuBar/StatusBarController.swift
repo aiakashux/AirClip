@@ -31,6 +31,185 @@ private final class MainWindowTitlebarSeparator: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private struct MenuBarActivityToast: View {
+    let item: ClipboardPacket
+    let received: Bool
+    let senderName: String?
+    let spaceName: String
+    @ObservedObject var motion: ActivityToastMotion
+    let width: CGFloat
+    let copyConfirmation: Bool
+    let onCopy: () -> Void
+    let onScrollCompleted: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var title: String {
+        switch item.kind {
+        case .file: return item.file?.name ?? item.text
+        case .image: return item.text.isEmpty ? "Image" : item.text
+        case .url: return item.text
+        case .color: return item.text
+        case .email, .text: return item.text
+        }
+    }
+
+    private var icon: AirclipIconName {
+        switch item.kind {
+        case .url: return .link
+        case .color: return .color
+        case .email, .text: return .text
+        case .image: return .image
+        case .file:
+            if item.file?.isImage == true { return .image }
+            if item.file?.mimeType.hasPrefix("audio/") == true { return .audio }
+            if item.file?.mimeType.hasPrefix("video/") == true { return .video }
+            return .document
+        }
+    }
+
+    private var displayTitle: String {
+        guard received, item.kind != .text, item.kind != .email,
+              let senderName, !senderName.isEmpty else { return title }
+        return "\(title) · from \(senderName)"
+    }
+
+    var body: some View {
+        let capsuleColor = Color(hex: "#252525")
+        return ZStack(alignment: .leading) {
+            Capsule().fill(capsuleColor)
+
+            ActivityMarquee(text: copyConfirmation || motion.copied ? "Copied" : displayTitle, fallback: spaceName.isEmpty ? "your space" : spaceName) {
+                if !copyConfirmation && !motion.copied { onScrollCompleted() }
+            }
+                .font(.system(size: 13, weight: .regular))
+                .foregroundColor(.white)
+                .padding(.leading, 38)
+
+            LinearGradient(stops: [
+                .init(color: capsuleColor, location: 0),
+                .init(color: capsuleColor, location: 0.625),
+                .init(color: capsuleColor.opacity(0), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+            .frame(width: 64)
+
+            LinearGradient(stops: [
+                .init(color: capsuleColor.opacity(0), location: 0),
+                .init(color: capsuleColor.opacity(0.8), location: 0.6131),
+                .init(color: capsuleColor, location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+            .frame(width: 64)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            Group {
+                if copyConfirmation || motion.copied {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundColor(.white)
+                } else if item.kind == .color, let swatch = Color(hexString: title) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(swatch)
+                        .frame(width: 12, height: 12)
+                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                } else {
+                    AirclipIcon(icon, size: 16, variant: .solid)
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(width: 16, height: 16)
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+            Ellipse()
+                .fill(Color(hex: "#DD9F7E").opacity(0.5))
+                .frame(width: 175, height: 28)
+                .blur(radius: 15)
+                .offset(y: -14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+        }
+        .frame(width: width, height: 36, alignment: .center)
+        .clipShape(Capsule())
+        .scaleEffect(motion.visible || reduceMotion ? 1 : 0.94)
+        .rotation3DEffect(.degrees(motion.visible || reduceMotion ? 0 : -7), axis: (x: 0, y: 1, z: 0), perspective: 0.7)
+        .onAppear {
+            guard !reduceMotion else { motion.visible = true; return }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.76)) { motion.visible = true }
+        }
+        .contentShape(Capsule())
+        .onTapGesture {
+            guard received, !copyConfirmation else { return }
+            onCopy()
+        }
+        .accessibilityLabel(copyConfirmation || motion.copied ? "Copied" : (received ? "Received from \(senderName ?? "a device"): \(title)" : "Added to \(spaceName): \(title)"))
+    }
+}
+
+@MainActor
+private final class ActivityToastMotion: ObservableObject {
+    @Published var visible = false
+    @Published var copied = false
+}
+
+private struct ActivityMarquee: View {
+    let text: String
+    let fallback: String
+    let onCompleted: () -> Void
+    @State private var offset: CGFloat = 0
+    @State private var didStartScrolling = false
+    @State private var scrollingText = ""
+
+    var body: some View {
+        GeometryReader { proxy in
+            Text(text.isEmpty ? "Shared with \(fallback)" : text)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .background(GeometryReader { textProxy in
+                    Color.clear.preference(key: ActivityTextWidthKey.self, value: textProxy.size.width)
+                })
+                .offset(x: offset)
+                .frame(height: proxy.size.height, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .onPreferenceChange(ActivityTextWidthKey.self) { width in
+                    guard width > proxy.size.width, !didStartScrolling else { return }
+                    didStartScrolling = true
+                    scrollingText = text
+                    let duration = max(3.5, Double((width - proxy.size.width) / 24))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        guard scrollingText == text else { return }
+                        withAnimation(.linear(duration: duration)) {
+                            offset = proxy.size.width - width
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+                            guard scrollingText == text else { return }
+                            onCompleted()
+                        }
+                    }
+                }
+                .onChange(of: text) { _, _ in
+                    offset = 0
+                    didStartScrolling = false
+                    scrollingText = ""
+                }
+        }
+    }
+}
+
+private struct ActivityTextWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private extension Color {
+    init?(hexString: String) {
+        var value = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("#") { value.removeFirst() }
+        if value.count == 3 { value = value.map { "\($0)\($0)" }.joined() }
+        guard value.count == 6, let rgb = UInt64(value, radix: 16) else { return nil }
+        self.init(.sRGB, red: Double((rgb >> 16) & 0xFF) / 255, green: Double((rgb >> 8) & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255, opacity: 1)
+    }
+}
+
 /// Owns the NSStatusItem and a borderless NSPanel that contains the entire app UI.
 @MainActor
 final class StatusBarController: NSObject {
@@ -40,11 +219,13 @@ final class StatusBarController: NSObject {
 
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
+    private var activityAlertPanel: NSPanel?
+    private var activityAlertDismissWorkItem: DispatchWorkItem?
+    private var activityAlertEventMonitor: GlobalEventMonitor?
+    private var activityToastDeadline = Date.distantFuture
     private var mainWindow: NSWindow?
     private var menuBarIconShowsUnread = false
     private var eventMonitor: GlobalEventMonitor?
-    private var statusItemHoverMonitor: GlobalEventMonitor?
-    private var isPointerOverStatusItem = false
     private var desktopOpenWorkItem: DispatchWorkItem?
     private var activeSpaceObserver: NSObjectProtocol?
     private var unreadObserver: AnyCancellable?
@@ -71,13 +252,6 @@ final class StatusBarController: NSObject {
         item.button?.target = self
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
-        statusItemHoverMonitor = GlobalEventMonitor(mask: [.mouseMoved]) { [weak self] _ in
-            let pointerLocation = NSEvent.mouseLocation
-            Task { @MainActor in
-                self?.updateStatusItemHover(at: pointerLocation)
-            }
-        }
-        statusItemHoverMonitor?.start()
         installPasteHotKeyHandler()
         hotKeyObserver = PasteShortcutStore.shared.$shortcut
             .sink { [weak self] _ in self?.updatePasteHotKeyRegistration() }
@@ -288,6 +462,8 @@ final class StatusBarController: NSObject {
     }
 
     private func presentMainWindow() {
+        NotificationCenter.default.post(name: .openHomeTab, object: nil)
+
         // Reusing the same window preserves its assignment to the regular desktop Space.
         if let existing = mainWindow {
             existing.makeKeyAndOrderFront(nil)
@@ -367,19 +543,6 @@ final class StatusBarController: NSObject {
             return
         }
         togglePopoverFromShortcut()
-    }
-
-    private func updateStatusItemHover(at point: NSPoint) {
-        guard let button = statusItem?.button,
-              let window = button.window else { return }
-
-        let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let isHovering = buttonRect.contains(point)
-        guard isHovering != isPointerOverStatusItem else { return }
-        isPointerOverStatusItem = isHovering
-
-        guard isHovering, AirclipIdentity.shared.isPaired, !isPanelVisible else { return }
-        openPopover()
     }
 
     private func dismissPopoverIfClickedOutside(at point: NSPoint) {
@@ -517,6 +680,134 @@ final class StatusBarController: NSObject {
             panel?.orderOut(nil)
             panel?.alphaValue = 1   // restore for next open
         })
+    }
+
+    func showClipActivity(received: Bool, item: ClipboardPacket, senderName: String? = nil) {
+        showActivityToast(received: received, item: item, senderName: senderName, copyConfirmation: false)
+    }
+
+    func showCopyConfirmation() {
+        showActivityToast(
+            received: false,
+            item: ClipboardPacket(kind: .text, text: "Copied"),
+            senderName: nil,
+            copyConfirmation: true
+        )
+    }
+
+    private func showActivityToast(received: Bool, item: ClipboardPacket, senderName: String?, copyConfirmation: Bool) {
+        let isEnabled = UserDefaults.standard.object(forKey: "menuBarActivityAlertsEnabled") as? Bool ?? true
+        guard (copyConfirmation || isEnabled), let button = statusItem?.button else { return }
+
+        activityAlertDismissWorkItem?.cancel()
+        activityAlertEventMonitor?.stop()
+        activityAlertEventMonitor = nil
+        activityAlertPanel?.orderOut(nil)
+        activityToastDeadline = Date().addingTimeInterval(10)
+
+        let itemTitle = copyConfirmation ? "Copied" : (item.kind == .file ? (item.file?.name ?? item.text) : item.text)
+        let toastWidth = copyConfirmation ? 160 : min(220, max(160, CGFloat(itemTitle.count) * 6.2 + 52))
+        let panelSize = NSSize(width: toastWidth, height: 36)
+        let toastPanel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        toastPanel.backgroundColor = .clear
+        toastPanel.isOpaque = false
+        toastPanel.hasShadow = false
+        toastPanel.level = .popUpMenu
+        toastPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let motion = ActivityToastMotion()
+        toastPanel.contentViewController = NSHostingController(
+            rootView: MenuBarActivityToast(
+                item: item,
+                received: received,
+                senderName: senderName,
+                spaceName: AirclipIdentity.shared.spaceName,
+                motion: motion,
+                width: toastWidth,
+                copyConfirmation: copyConfirmation,
+                onCopy: { [weak self, weak toastPanel] in
+                    guard let self, let toastPanel, self.activityAlertPanel === toastPanel, !motion.copied else { return }
+                    ClipboardCapture.write(item, to: .general)
+                    motion.copied = true
+                    self.scheduleActivityToastDismiss(panel: toastPanel, motion: motion, after: 1)
+                },
+                onScrollCompleted: { [weak self, weak toastPanel] in
+                    guard let self, let toastPanel, self.activityAlertPanel === toastPanel else { return }
+                    self.scheduleActivityToastDismiss(panel: toastPanel, motion: motion, after: 1)
+                }
+            )
+        )
+
+        let buttonInWindow = button.convert(button.bounds, to: nil)
+        let buttonOnScreen = button.window?.convertToScreen(buttonInWindow) ?? .zero
+        let screen = NSScreen.screens.first {
+            $0.frame.contains(NSPoint(x: buttonOnScreen.midX, y: buttonOnScreen.midY))
+        } ?? NSScreen.main
+        var x = (buttonOnScreen.midX - panelSize.width / 2).rounded()
+        if let screen {
+            x = max(screen.frame.minX + 8, min(x, screen.frame.maxX - panelSize.width - 8))
+        }
+        let y = (buttonOnScreen.minY - panelSize.height - 6).rounded()
+        toastPanel.setFrame(NSRect(x: x, y: y, width: panelSize.width, height: panelSize.height), display: false)
+        toastPanel.alphaValue = 0
+        toastPanel.orderFrontRegardless()
+        activityAlertPanel = toastPanel
+        let outsideClickMonitor = GlobalEventMonitor(mask: [.leftMouseDown, .rightMouseDown]) { [weak self, weak toastPanel] _ in
+            guard let self, let toastPanel, self.activityAlertPanel === toastPanel,
+                  !toastPanel.frame.contains(NSEvent.mouseLocation) else { return }
+            self.scheduleActivityToastDismiss(panel: toastPanel, motion: motion, after: 0)
+        }
+        activityAlertEventMonitor = outsideClickMonitor
+        outsideClickMonitor.start()
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduceMotion ? 0.01 : 0.16
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.46, 0.45, 0.94)
+            toastPanel.animator().alphaValue = 1
+        }
+
+        scheduleActivityToastDismiss(panel: toastPanel, motion: motion, after: copyConfirmation ? 2 : 10)
+    }
+
+    private func scheduleActivityToastDismiss(panel toastPanel: NSPanel, motion: ActivityToastMotion, after delay: TimeInterval) {
+        activityAlertDismissWorkItem?.cancel()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let boundedDelay = min(delay, max(0, activityToastDeadline.timeIntervalSinceNow))
+        let workItem = DispatchWorkItem { [weak self, weak toastPanel] in
+            guard let controller = self, let activePanel = toastPanel,
+                  controller.activityAlertPanel === activePanel else { return }
+            controller.activityAlertEventMonitor?.stop()
+            controller.activityAlertEventMonitor = nil
+            if reduceMotion {
+                motion.visible = false
+            } else {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    motion.visible = false
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.16)) {
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = reduceMotion ? 0.01 : 0.14
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    activePanel.animator().alphaValue = 0
+                }, completionHandler: { [weak self, weak toastPanel] in
+                    Task { @MainActor in
+                        toastPanel?.orderOut(nil)
+                        if self?.activityAlertPanel === toastPanel {
+                            self?.activityAlertPanel = nil
+                            self?.activityAlertDismissWorkItem = nil
+                        }
+                    }
+                })
+            }
+        }
+        activityAlertDismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + boundedDelay, execute: workItem)
     }
 }
 

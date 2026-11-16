@@ -29,6 +29,9 @@ final class PeerManager: ObservableObject {
     private var pending: [UUID: PeerConnection] = [:]
     // Prevents duplicate outgoing connections while auth is in flight.
     private var pendingHints: [UUID: String] = [:]
+    // A hotspot gateway is a separate route from the Bonjour endpoint, so it may
+    // be tried alongside an unresolved or unusable Bonjour connection.
+    private var pendingHotspotFallbackHints: [UUID: String] = [:]
     private var heartbeatTimer: Timer?
 
     private init() {}
@@ -50,10 +53,14 @@ final class PeerManager: ObservableObject {
         pending[peer.id] = peer
     }
 
-    func connectIfNeeded(to endpoint: NWEndpoint, peerHint: String) {
+    func connectIfNeeded(to endpoint: NWEndpoint, peerHint: String, viaHotspotFallback: Bool = false) {
         guard AirclipIdentity.shared.pairedDevices[peerHint] != nil else { return }
         guard peers[peerHint] == nil else { return }
-        guard !pendingHints.values.contains(peerHint) else { return }
+        if viaHotspotFallback {
+            guard !pendingHotspotFallbackHints.values.contains(peerHint) else { return }
+        } else {
+            guard !pendingHints.values.contains(peerHint) else { return }
+        }
 
         let params    = NWParameters.tcp
         let wsOptions = NWProtocolWebSocket.Options()
@@ -64,17 +71,22 @@ final class PeerManager: ObservableObject {
         let peer = PeerConnection(connection: conn, isIncoming: false)
         pending[peer.id] = peer
         pendingHints[peer.id] = peerHint
+        if viaHotspotFallback {
+            pendingHotspotFallbackHints[peer.id] = peerHint
+        }
     }
 
-    func registerPeer(_ peer: PeerConnection) {
-        guard let deviceId = peer.deviceId else { return }
+    @discardableResult
+    func registerPeer(_ peer: PeerConnection) -> Bool {
+        guard let deviceId = peer.deviceId else { return false }
         guard let key = peer.publicKey, !key.isEmpty,
               AirclipIdentity.shared.pairedDevices[deviceId]?.publicKey == key else {
             peer.close()
-            return
+            return false
         }
         pending.removeValue(forKey: peer.id)
         pendingHints.removeValue(forKey: peer.id)
+        pendingHotspotFallbackHints.removeValue(forKey: peer.id)
         peer.resetHeartbeatLiveness()
 
         let device = AirclipIdentity.shared.pairedDevices[deviceId]
@@ -87,6 +99,8 @@ final class PeerManager: ObservableObject {
             )
             if existing.isIncoming == peer.isIncoming || peer.isIncoming != prefersIncoming {
                 peer.close()
+                updateCount()
+                return false
             } else {
                 existing.close()
                 peers[deviceId] = peer
@@ -99,6 +113,7 @@ final class PeerManager: ObservableObject {
         if didRegisterNewPeer, let device {
             DeviceNotificationCoordinator.shared.notifyDeviceConnectedOnce(device)
         }
+        return true
     }
 
     static func prefersIncomingConnection(localDeviceId: String, peerDeviceId: String) -> Bool {
@@ -107,6 +122,7 @@ final class PeerManager: ObservableObject {
 
     func disconnectDevice(_ deviceId: String, notifyRemote: Bool = false) {
         pendingHints = pendingHints.filter { $0.value != deviceId }
+        pendingHotspotFallbackHints = pendingHotspotFallbackHints.filter { $0.value != deviceId }
         if let peer = peers.removeValue(forKey: deviceId) {
             if notifyRemote {
                 peer.sendDeviceRemoved(targetDeviceId: deviceId)
@@ -126,6 +142,7 @@ final class PeerManager: ObservableObject {
     func removePeer(id: UUID) {
         pending.removeValue(forKey: id)
         let pendingHint = pendingHints.removeValue(forKey: id)
+        pendingHotspotFallbackHints.removeValue(forKey: id)
         let connectedDeviceId = peers.first(where: { $0.value.id == id })?.key
         if let key = connectedDeviceId {
             peers.removeValue(forKey: key)
@@ -149,6 +166,7 @@ final class PeerManager: ObservableObject {
         pending.removeAll()
         peers.removeAll()
         pendingHints.removeAll()
+        pendingHotspotFallbackHints.removeAll()
         updateCount()
     }
 

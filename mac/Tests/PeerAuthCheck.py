@@ -26,9 +26,10 @@ final class AirclipIdentity {
     var deviceId: String? = "mac"
     var pairedDevices: [String: PairedDevice] = ["phone": PairedDevice(deviceId: "phone", deviceName: "Phone", publicKey: "paired-key", platform: "android")]
     var joins = 0
+    var touches = 0
     func joinAirclip(airClipId: String, myName: String, spaceName: String?, allDevices: [PairedDevice]) { joins += 1 }
     func addOrUpdateDevice(_ device: PairedDevice) {}
-    func touchDevice(_ id: String, wifiNetwork: String?) {}
+    func touchDevice(_ id: String, wifiNetwork: String?) { touches += 1 }
 }
 final class PairingSession {
     static let shared = PairingSession()
@@ -41,8 +42,12 @@ final class CryptoManager {
 final class PeerManager {
     static let shared = PeerManager()
     var trusted = false
+    var shouldRegister = true
     func isTrusted(airClipId: String, deviceId: String) -> Bool { trusted }
-    func registerPeer(_ peer: PeerConnection) {}
+    func registerPeer(_ peer: PeerConnection) -> Bool {
+        if !shouldRegister { peer.close() }
+        return shouldRegister
+    }
 }
 final class PeerConnection {
     var isIncoming = true
@@ -53,11 +58,13 @@ final class PeerConnection {
     var wifiNetwork: String?
     var closed = false
     var replied = false
+    var mutationPushes = 0
+    var historyPushes = 0
     func close() { closed = true }
     func sendJSON(_ json: [String: Any]) { replied = true }
     func currentSSID() -> String? { nil }
-    func pushHistoryMutationsToPeer() {}
-    func pushHistoryToPeer(publicKey: String) {}
+    func pushHistoryMutationsToPeer() { mutationPushes += 1 }
+    func pushHistoryToPeer(publicKey: String) { historyPushes += 1 }
 HANDLER
 }
 for pairing in [false, true] {
@@ -80,6 +87,23 @@ for key in ["paired-key", "attacker-key", ""] {
     peer.handleAuthOk(["device_id": "phone", "public_key": key])
     precondition(peer.closed == (key != "paired-key"), "Outgoing auth must reject substituted keys")
 }
+PeerManager.shared.trusted = true
+PeerManager.shared.shouldRegister = false
+AirclipIdentity.shared.touches = 0
+for incoming in [true, false] {
+    let peer = PeerConnection()
+    peer.isIncoming = incoming
+    if incoming {
+        peer.handleAuth(["device_id": "phone", "airclip_id": "previous-space", "public_key": "paired-key"])
+    } else {
+        peer.handleAuthOk(["device_id": "phone", "public_key": "paired-key"])
+    }
+    precondition(peer.closed, "A rejected duplicate connection must be closed")
+    precondition(peer.mutationPushes == 0 && peer.historyPushes == 0,
+                 "A rejected connection must not replay history over a closed socket")
+}
+precondition(AirclipIdentity.shared.touches == 0,
+             "A rejected connection must not make an offline device appear recently seen")
 print("Peer auth checks passed")
 '''.replace("HANDLER", handler)
 with tempfile.TemporaryDirectory(prefix="airclip-auth-check-") as folder:

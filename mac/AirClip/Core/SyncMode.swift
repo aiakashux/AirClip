@@ -19,8 +19,8 @@ enum SyncMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .auto: return "Auto"
-        case .manualOnly: return "Manual"
+        case .auto: return "Automatic"
+        case .manualOnly: return "Manual only"
         case .paused: return "Paused"
         }
     }

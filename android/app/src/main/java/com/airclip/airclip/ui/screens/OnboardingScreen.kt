@@ -460,7 +460,6 @@ private fun LandingButton(
             Text(
                 label,
                 fontSize = 18.sp,
-                fontFamily = BearyFontFamily,
                 fontWeight = FontWeight.Normal,
                 color = contentColor,
             )

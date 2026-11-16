@@ -51,7 +51,6 @@
         android:drawableStart="@drawable/ic_airclip_code_connect"
         android:elevation="4dp"
         android:focusable="true"
-        android:fontFamily="@font/beary"
         android:gravity="center"
         android:paddingStart="16dp"
         android:paddingEnd="18dp"

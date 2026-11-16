@@ -95,6 +95,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update { it.copy(remoteInsertionId = id) }
             }
         }
+        viewModelScope.launch {
+            SyncEngine.activityNotice.collect { notice ->
+                if (notice != null) _uiState.update { it.copy(activityNotice = notice) }
+            }
+        }
 
         // Forward peer count into UiState
         viewModelScope.launch {
@@ -174,6 +179,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val connectedPeerCount: Int         = 0,
         val clipHistory: List<ClipItemRecord> = emptyList(),
         val remoteInsertionId: String?        = null,
+        val activityNotice: SyncActivityNotice? = null,
         val statusLog: List<String>         = emptyList(),
         val lastError: String?              = null,
         val isConnected: Boolean            = false,
@@ -206,6 +212,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var pendingNetworkSwitch: PendingNetworkSwitch? = null
+
+    fun clearActivityNotice(id: Long) {
+        if (_uiState.value.activityNotice?.id == id) {
+            _uiState.update { it.copy(activityNotice = null) }
+            SyncEngine.clearActivityNotice(id)
+        }
+    }
 
     // ── Onboarding: device name ───────────────────────────────────────────────
 
@@ -712,17 +725,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ── Main app: clipboard ───────────────────────────────────────────────────
 
     fun onAppForegrounded() {
-        if (AirclipIdentity.isPaired) {
-            initSync(getApplication())
-            if (_uiState.value.syncMode.keepsLanServiceRunning) {
-                autoConnect()
-                SyncEngine.refreshConnections()
-                SyncEngine.markLocalActivity()
-                SyncEngine.refreshHistorySync()
-            }
+        if (AirclipIdentity.isPaired && _uiState.value.syncMode.keepsLanServiceRunning) {
+            if (SyncEngine.connectedPeerCount.value == 0) SyncEngine.refreshConnections()
+            SyncEngine.markLocalActivity()
         }
         if (!_uiState.value.syncMode.allowsAutomaticCapture) return
-        captureCurrentClipboard()
+        captureCurrentClipboard(onlyIfNew = true)
     }
 
     fun onRefreshClipboard(onComplete: () -> Unit) {
@@ -746,7 +754,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         captureCurrentClipboard()
     }
 
-    private fun captureCurrentClipboard() {
+    private fun captureCurrentClipboard(onlyIfNew: Boolean = false) {
         if (AirclipIdentity.deviceId == null) return
         val app = getApplication<Application>()
         val cm  = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -754,7 +762,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             cm.primaryClip
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)
-                ?.coerceToText(app)
+                ?.text
                 ?.toString()
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -762,7 +770,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         if (text == null) return
 
-        sendClipboardText(text)
+        if (onlyIfNew) {
+            viewModelScope.launch(Dispatchers.IO) {
+                SyncEngine.captureCurrentClipboardIfNew(text)
+            }
+        } else {
+            sendClipboardText(text)
+        }
     }
 
     fun onClipboardChanged(text: String) {
@@ -824,13 +838,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (AirclipIdentity.isPaired) {
             SyncEngine.reconnect()
-            SyncEngine.refreshHistorySync()
         }
     }
 
-    fun onReconnectDevice() {
+    fun onReconnectDevice(deviceId: String) {
         if (!AirclipIdentity.isPaired) return
-        SyncEngine.reconnect()
+        SyncEngine.reconnectDevice(deviceId)
     }
 
     fun onRemoveDevice(deviceId: String) = runAsync("removeDevice") {

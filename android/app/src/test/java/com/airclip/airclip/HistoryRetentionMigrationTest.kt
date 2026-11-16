@@ -18,4 +18,9 @@ class HistoryRetentionMigrationTest {
     fun `other selected durations remain unchanged`() {
         assertEquals(1, migratedHistoryDepth(stored = 1, version = 3))
     }
+
+    @Test
+    fun `forever remains selected when 30 days is added`() {
+        assertEquals(5, migratedHistoryDepth(stored = 4, version = 4))
+    }
 }
