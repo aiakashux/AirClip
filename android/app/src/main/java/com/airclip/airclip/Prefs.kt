@@ -8,6 +8,7 @@ private const val KEY_BASE_URL = "server_url"
 private const val KEY_EMAIL    = "email"
 private const val KEY_SYNC_MODE = "sync_mode"
 private const val KEY_APPEARANCE = "appearance_setting"
+private const val KEY_LAYOUT_STYLE = "layout_style"
 private const val KEY_HISTORY_DEPTH = "history_depth"
 private const val KEY_HISTORY_DEPTH_VERSION = "history_depth_version"
 private const val HISTORY_DEPTH_VERSION = 5
@@ -24,6 +25,15 @@ enum class AppAppearanceSetting(val label: String) {
     companion object {
         fun fromStoredValue(value: String?): AppAppearanceSetting =
             entries.firstOrNull { it.name == value } ?: SYSTEM
+    }
+}
+
+enum class ClipLayoutStyle {
+    LIST, GALLERY;
+
+    companion object {
+        fun fromStoredValue(value: String?): ClipLayoutStyle =
+            entries.firstOrNull { it.name == value } ?: GALLERY
     }
 }
 
@@ -66,6 +76,10 @@ object Prefs {
         get() = AppAppearanceSetting.fromStoredValue(sp.getString(KEY_APPEARANCE, null))
         set(value) { sp.edit().putString(KEY_APPEARANCE, value.name).apply() }
 
+    var layoutStyle: ClipLayoutStyle
+        get() = ClipLayoutStyle.fromStoredValue(sp.getString(KEY_LAYOUT_STYLE, null))
+        set(value) { sp.edit().putString(KEY_LAYOUT_STYLE, value.name).apply() }
+
     var historyDepth: Int
         get() {
             val stored = if (sp.contains(KEY_HISTORY_DEPTH)) {
@@ -105,6 +119,7 @@ object Prefs {
             .remove(KEY_EMAIL)
             .remove(KEY_SYNC_MODE)
             .remove(KEY_APPEARANCE)
+            .remove(KEY_LAYOUT_STYLE)
             .remove(KEY_HISTORY_DEPTH)
             .remove(KEY_HISTORY_DEPTH_VERSION)
             .remove(KEY_ANALYTICS_ENABLED)

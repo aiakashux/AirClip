@@ -442,8 +442,9 @@ final class SyncEngine: ObservableObject {
             }
 
             if packet.kind != .file {
-                clipboardMonitor?.markRemoteUpdateStart()
+                clipboardMonitor?.markRemoteUpdateStart(packet: packet)
                 ClipboardCapture.write(packet, to: NSPasteboard.general)
+                clipboardMonitor?.markRemoteUpdateEnd()
             }
             let senderName = AirclipIdentity.shared.pairedDevices[fromDeviceId]?.deviceName
             StatusBarController.shared.showClipActivity(received: true, item: packet, senderName: senderName)

@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.airclip.airclip.AppAppearanceSetting
+import com.airclip.airclip.ClipLayoutStyle
 import com.airclip.airclip.BuildConfig
 import com.airclip.airclip.MainViewModel
 import com.airclip.airclip.R
@@ -73,7 +74,7 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
     var showResetDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerHeight = statusBarTop + 80.dp
+    val headerHeight = statusBarTop + 4.dp + 56.dp
 
     val appearanceOptions = listOf("System (Default)", "Light", "Dark")
     val historyOptions = listOf(
@@ -94,6 +95,15 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
         ) {
 
             SettingsGroup(topPadding = 8.dp) {
+                SettingsSelectableRow(
+                    iconRes = R.drawable.ic_settings_layout,
+                    title = "Layout style",
+                    value = if (uiState.layoutStyle == ClipLayoutStyle.LIST) "List" else "Gallery",
+                    options = listOf("List", "Gallery"),
+                    onSelect = { label ->
+                        viewModel.onLayoutStyleChanged(if (label == "Gallery") ClipLayoutStyle.GALLERY else ClipLayoutStyle.LIST)
+                    },
+                )
                 SettingsSelectableRow(
                     iconRes = R.drawable.ic_settings_sun_03,
                     title = "Appearance",
@@ -340,18 +350,20 @@ private fun SettingsHeader(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(c.bgBase)
-            .padding(top = statusBarTop + 24.dp, bottom = 20.dp),
+            .padding(top = statusBarTop + 4.dp)
+            .height(56.dp),
     ) {
         Text(
             "Settings",
-            fontSize = 36.sp,
-            lineHeight = 40.sp,
+            fontSize = 28.sp,
+            lineHeight = 32.sp,
             fontFamily = BearyFontFamily,
             fontWeight = FontWeight.Normal,
             color = c.textPrimary,
             letterSpacing = (-0.6).sp,
             modifier = Modifier
-                .padding(horizontal = 20.dp)
+                .align(Alignment.CenterStart)
+                .padding(start = 20.dp, end = 16.dp)
                 .semantics { heading() },
         )
     }
@@ -408,7 +420,8 @@ private fun SettingsSelectableRow(
         ModalBottomSheet(
             onDismissRequest = { expanded = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = if (c.isDark) c.bgFloating else Color.White,
+            containerColor = c.sheetSurface,
+            scrimColor = Color.Black.copy(alpha = 0.40f),
             tonalElevation = 0.dp,
             dragHandle = { AirclipSheetHandle() },
         ) {
@@ -434,10 +447,22 @@ private fun SettingsSelectableRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (option == pendingValue) c.selectionFill
-                                else if (c.isDark) c.bgElevated else Color.White)
-                            .border(1.dp, if (option == pendingValue) c.accent.copy(alpha = 0.6f)
-                                else c.borderSubtle, RoundedCornerShape(16.dp))
+                            .background(
+                                when {
+                                    option == pendingValue -> c.selectionFill
+                                    c.isDark -> Color.Transparent
+                                    else -> Color.White
+                                },
+                            )
+                            .border(
+                                1.dp,
+                                when {
+                                    option == pendingValue -> c.accent.copy(alpha = 0.6f)
+                                    c.isDark -> Color(0xFF272829)
+                                    else -> c.borderSubtle
+                                },
+                                RoundedCornerShape(16.dp),
+                            )
                             .selectable(
                                 selected = option == pendingValue,
                                 role = Role.RadioButton,

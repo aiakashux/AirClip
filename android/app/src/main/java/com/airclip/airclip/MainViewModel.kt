@@ -18,6 +18,7 @@ import com.airclip.airclip.pairing.PairingClient
 import com.airclip.airclip.pairing.PairingCompletionPolicy
 import com.airclip.airclip.pairing.ResolvedHostCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState
     private val seenSpaceNames = mutableSetOf<String>()
+    private val pendingDeleteJobs = mutableMapOf<String, Job>()
+    private val pendingDeleteIds = MutableStateFlow<Set<String>>(emptySet())
 
     init {
         Prefs.init(app)
@@ -49,6 +52,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 syncMode = Prefs.syncMode,
                 appearanceSetting = Prefs.appearanceSetting,
+                layoutStyle = Prefs.layoutStyle,
                 historyDepth = Prefs.historyDepth,
                 analyticsEnabled = Prefs.analyticsEnabled,
             )
@@ -87,7 +91,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Forward SyncEngine clip history into UiState
         viewModelScope.launch {
             SyncEngine.clipHistory.collect { history ->
-                _uiState.update { it.copy(clipHistory = history) }
+                _uiState.update { it.copy(clipHistory = history.filterNot { clip -> clip.messageId in pendingDeleteIds.value }) }
             }
         }
         viewModelScope.launch {
@@ -97,7 +101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             SyncEngine.activityNotice.collect { notice ->
-                if (notice != null) _uiState.update { it.copy(activityNotice = notice) }
+                _uiState.update { it.copy(activityNotice = notice) }
             }
         }
 
@@ -185,6 +189,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val isConnected: Boolean            = false,
         val syncMode: SyncMode              = SyncMode.AUTO,
         val appearanceSetting: AppAppearanceSetting = AppAppearanceSetting.SYSTEM,
+        val layoutStyle: ClipLayoutStyle = ClipLayoutStyle.GALLERY,
         val historyDepth: Int               = 4,
         val lanRuntimeDiagnostic: LanRuntimeDiagnostic = LanRuntimeDiagnostic(),
         val lastManualRefreshAtMs: Long     = System.currentTimeMillis(),
@@ -796,13 +801,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(appearanceSetting = setting) }
     }
 
+    fun onLayoutStyleChanged(style: ClipLayoutStyle) {
+        Prefs.layoutStyle = style
+        _uiState.update { it.copy(layoutStyle = style) }
+    }
+
     fun onHistoryDepthChanged(index: Int) = runAsync("historyDepth") {
         val safeIndex = index.coerceIn(0, Prefs.historyRetentionDays.lastIndex)
         Prefs.historyDepth = safeIndex
         val days = Prefs.historyRetentionDays[safeIndex]
         val history = ClipHistoryStore.pruneToRetention(getApplication(), days)
         _uiState.update {
-            it.copy(historyDepth = safeIndex, clipHistory = history)
+            it.copy(historyDepth = safeIndex, clipHistory = history.filterNot { clip -> clip.messageId in pendingDeleteIds.value })
         }
     }
 
@@ -813,16 +823,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onToggleSaved(item: ClipItemRecord) = runAsync("toggleSaved") {
         val app = getApplication<Application>()
         val updated = ClipHistoryStore.setSaved(app, item.messageId, !item.isSaved)
-        _uiState.update { it.copy(clipHistory = updated) }
+        _uiState.update { it.copy(clipHistory = updated.filterNot { clip -> clip.messageId in pendingDeleteIds.value }) }
     }
 
-    fun onDeleteClip(item: ClipItemRecord, onComplete: () -> Unit = {}) = runAsync("deleteClip") {
-        SyncEngine.deleteHistoryItem(getApplication(), item)
+    fun onDeleteClip(item: ClipItemRecord, onComplete: () -> Unit = {}) {
+        if (item.messageId in pendingDeleteJobs) return
+        pendingDeleteIds.update { it + item.messageId }
+        pendingDeleteJobs[item.messageId] = viewModelScope.launch {
+            // Let the five-second Undo action disappear before committing the delete.
+            delay(6_000L)
+            SyncEngine.deleteHistoryItem(getApplication(), item).join()
+            pendingDeleteJobs.remove(item.messageId)
+            pendingDeleteIds.update { it - item.messageId }
+            _uiState.update { state ->
+                state.copy(clipHistory = SyncEngine.clipHistory.value.filterNot { clip -> clip.messageId in pendingDeleteIds.value })
+            }
+        }
         _uiState.update { it.copy(clipHistory = it.clipHistory.filterNot { clip -> clip.messageId == item.messageId }) }
         onComplete()
     }
 
+    fun onUndoDeleteClip(item: ClipItemRecord) {
+        pendingDeleteJobs.remove(item.messageId)?.cancel() ?: return
+        pendingDeleteIds.update { it - item.messageId }
+        _uiState.update { state ->
+            state.copy(clipHistory = SyncEngine.clipHistory.value.filterNot { clip -> clip.messageId in pendingDeleteIds.value })
+        }
+    }
+
     fun onClearHistory() {
+        pendingDeleteJobs.values.forEach { it.cancel() }
+        pendingDeleteJobs.clear()
+        pendingDeleteIds.value = emptySet()
         SyncEngine.clearHistory(getApplication())
         _uiState.update { it.copy(clipHistory = emptyList()) }
     }

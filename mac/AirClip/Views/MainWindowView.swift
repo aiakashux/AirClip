@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import AppKit
 import AVKit
+import AVFoundation
 import Quartz
 import QuickLookUI
 import Carbon
@@ -298,6 +299,9 @@ struct MainWindowView: View {
     @State private var saveDroppedFiles = false
     @State private var showFileDropConfirmation = false
     @State private var showUnsupportedDropAlert = false
+    @State private var showFilePicker = false
+    @State private var showCamera = false
+    @State private var cameraCapturedURL: URL?
 
     private var savedCount: Int {
         allItems.filter(\.isSaved).count
@@ -370,6 +374,20 @@ struct MainWindowView: View {
                 onShare: shareDroppedFiles
             )
         }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { prepareFiles(urls) }
+        }
+        .sheet(isPresented: $showCamera, onDismiss: {
+            if let url = cameraCapturedURL {
+                cameraCapturedURL = nil
+                prepareFiles([url])
+            }
+        }) {
+            CameraCaptureSheet { url in
+                cameraCapturedURL = url
+                showCamera = false
+            }
+        }
         .alert("No supported files to share", isPresented: $showUnsupportedDropAlert) {
             Button("OK", role: .cancel) { }
         } message: {
@@ -435,25 +453,27 @@ struct MainWindowView: View {
             lock.lock()
             let loadedURLs = indexedURLs.sorted { $0.0 < $1.0 }.map(\.1)
             lock.unlock()
-            var seen = Set<String>()
-            let candidates = loadedURLs
-                .filter { seen.insert($0.standardizedFileURL.path).inserted }
-                .compactMap(DroppedFileCandidate.init(url:))
             DispatchQueue.main.async {
-                guard !candidates.isEmpty else {
-                    showUnsupportedDropAlert = true
-                    return
-                }
-                droppedFiles = candidates
-                saveDroppedFiles = activePage == .saved
-                dropSpaceName = identity.spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if dropSpaceName.isEmpty || dropSpaceName == "?" {
-                    dropSpaceName = "your Airclip Space"
-                }
-                showFileDropConfirmation = true
+                prepareFiles(loadedURLs)
             }
         }
         return true
+    }
+
+    private func prepareFiles(_ urls: [URL]) {
+        var seen = Set<String>()
+        let candidates = urls
+            .filter { seen.insert($0.standardizedFileURL.path).inserted }
+            .compactMap(DroppedFileCandidate.init(url:))
+        guard !candidates.isEmpty else {
+            showUnsupportedDropAlert = true
+            return
+        }
+        droppedFiles = candidates
+        saveDroppedFiles = activePage == .saved
+        dropSpaceName = identity.spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dropSpaceName.isEmpty || dropSpaceName == "?" { dropSpaceName = "your Airclip Space" }
+        showFileDropConfirmation = true
     }
 
     private static func fileURL(from item: NSSecureCoding?) -> URL? {
@@ -535,12 +555,16 @@ struct MainWindowView: View {
                         filter: .all,
                         workspaceWidth: currentMainCardWidth,
                         workspaceHeight: currentMainCardHeight,
+                        onAttach: { showFilePicker = true },
+                        onCamera: { showCamera = true },
                     )
                 case .saved:
                     ClipboardWorkspace(
                         filter: .saved,
                         workspaceWidth: currentMainCardWidth,
                         workspaceHeight: currentMainCardHeight,
+                        onAttach: { showFilePicker = true },
+                        onCamera: { showCamera = true },
                     )
                 case .devices:
                     DevicesPanel()
@@ -928,13 +952,17 @@ private struct ClipboardHistoryRow<Badge: View>: View {
 private struct ClipboardWorkspace: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \ClipboardItem.receivedAt, order: .reverse) private var allItems: [ClipboardItem]
     @ObservedObject private var syncModeStore = SyncModeStore.shared
     @ObservedObject private var syncEngine = SyncEngine.shared
+    @ObservedObject private var pendingDeletions = PendingClipDeletionCenter.shared
 
     let filter: ClipFilter
     let workspaceWidth: CGFloat
     let workspaceHeight: CGFloat
+    let onAttach: () -> Void
+    let onCamera: () -> Void
     @State private var selectedItem: ClipboardItem?
     @State private var selectedPreviewText = ""
     @State private var selectedPreviewItemID: UUID?
@@ -944,10 +972,16 @@ private struct ClipboardWorkspace: View {
     @State private var hoveredSearchFilter: ClipTypeFilter?
     @State private var knownItemIDs = Set<UUID>()
     @State private var animateRemoteInsertion = false
+    @State private var showAddMenu = false
+    @State private var addMenuMounted = false
+    @State private var addMenuAnimationID = 0
+    @State private var hoveredAddMenuAction: String?
+    @State private var showTextComposer = false
+    @State private var textDraft = ""
     @FocusState private var searchFocused: Bool
 
     private var filteredItems: [ClipboardItem] {
-        var items = allItems
+        var items = allItems.filter { !pendingDeletions.pendingIDs.contains($0.id) }
         if filter == .saved {
             items = items.filter(\.isSaved)
         }
@@ -998,6 +1032,20 @@ private struct ClipboardWorkspace: View {
             previewPane
         }
         .frame(width: workspaceWidth, height: workspaceHeight)
+        .overlay(alignment: .topLeading) {
+            if addMenuMounted {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeAddMenu() }
+                    addMenu
+                        .padding(.leading, MainWindowLayout.listWidth - 236 - MainWindowLayout.listSearchHorizontalInset)
+                        .padding(.top, MainWindowLayout.listSearchHeight + 4)
+                }
+                .frame(width: workspaceWidth, height: workspaceHeight)
+                .zIndex(10)
+            }
+        }
         .onAppear {
             knownItemIDs = Set(allItems.map(\.id))
             ensureSelection()
@@ -1047,6 +1095,33 @@ private struct ClipboardWorkspace: View {
                   let imageData = selectedItem.imageData else { return .ignored }
             QuickLookImagePreviewer.shared.show(imageData: imageData, name: selectedItem.text)
             return .handled
+        }
+        .onKeyPress(.escape) {
+            guard showAddMenu else { return .ignored }
+            closeAddMenu()
+            return .handled
+        }
+        .sheet(isPresented: $showTextComposer) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Share text").font(.headline)
+                TextEditor(text: $textDraft)
+                    .font(.system(size: 14))
+                    .frame(minWidth: 360, minHeight: 160)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MainWindowPalette.divider))
+                HStack {
+                    Button("Cancel") { showTextComposer = false }
+                    Spacer()
+                    Button("Share") {
+                        let text = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { return }
+                        syncEngine.sendClipboard(packet: ClipboardPacket(kind: ClipType.detect(text).clipboardKind, text: text), isExplicitShare: true)
+                        textDraft = ""
+                        showTextComposer = false
+                    }
+                    .disabled(textDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !syncModeStore.mode.allowsOutboundSync)
+                }
+            }
+            .padding(24)
         }
     }
 
@@ -1184,7 +1259,7 @@ private struct ClipboardWorkspace: View {
 
             Button {
                 searchFocused = false
-                ManualClipboardSender.sendCurrentClipboard()
+                setAddMenuOpen(!showAddMenu)
             } label: {
                 Image("QuickAdd")
                     .renderingMode(.template)
@@ -1197,13 +1272,109 @@ private struct ClipboardWorkspace: View {
             }
             .buttonStyle(GlassAddButtonStyle())
             .zIndex(1)
-            .help("Send current clipboard")
-            .accessibilityLabel("Send current clipboard")
+            .accessibilityLabel("Add to Airclip")
         }
         .padding(.horizontal, MainWindowLayout.listSearchHorizontalInset)
         .padding(.top, 16)
         .padding(.bottom, 8)
         .frame(width: MainWindowLayout.listWidth, height: MainWindowLayout.listSearchHeight, alignment: .topLeading)
+    }
+
+    private var addMenu: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if showAddMenu {
+                addMenuAction("Write text", icon: .text) { showTextComposer = true }
+                    .transition(addMenuRowTransition(index: 0))
+                addMenuAction("Attach file", imageName: "QuickAttach", action: onAttach)
+                    .transition(addMenuRowTransition(index: 1))
+                addMenuAction("Capture photo or video", imageName: "QuickCapture", action: onCamera)
+                    .transition(addMenuRowTransition(index: 2))
+            }
+        }
+        .padding(6)
+        .frame(width: 236)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(MainWindowPalette.divider, lineWidth: 0.5)
+                }
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.12), radius: 12, x: 0, y: 4)
+        .opacity(showAddMenu ? 1 : 0)
+    }
+
+    private func closeAddMenu() {
+        setAddMenuOpen(false)
+    }
+
+    private func setAddMenuOpen(_ open: Bool) {
+        addMenuAnimationID += 1
+        let animationID = addMenuAnimationID
+        let animation = reduceMotion ? Animation.easeInOut(duration: 0.12) :
+            .timingCurve(0.25, 0.46, 0.45, 0.94, duration: 0.20)
+
+        if open {
+            addMenuMounted = true
+            DispatchQueue.main.async {
+                guard animationID == addMenuAnimationID else { return }
+                withAnimation(animation) { showAddMenu = true }
+            }
+        } else {
+            withAnimation(animation) { showAddMenu = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                guard animationID == addMenuAnimationID else { return }
+                addMenuMounted = false
+            }
+        }
+    }
+
+    private func addMenuRowTransition(index: Int) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: -5))
+                .animation(.timingCurve(0.25, 0.46, 0.45, 0.94, duration: 0.20).delay(Double(index) * 0.025)),
+            removal: .opacity.combined(with: .offset(y: -3))
+                .animation(.timingCurve(0.25, 0.46, 0.45, 0.94, duration: 0.14).delay(Double(2 - index) * 0.018))
+        )
+    }
+
+    private func addMenuAction(
+        _ title: String,
+        icon: AirclipIconName? = nil,
+        imageName: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            closeAddMenu()
+            DispatchQueue.main.async { action() }
+        } label: {
+            HStack(spacing: 10) {
+                if let imageName {
+                    Image(imageName)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .foregroundColor(Color(hex: "#15161A"))
+                } else if let icon {
+                    AirclipIcon(icon, size: 16, variant: .stroke)
+                        .foregroundColor(Color(hex: "#15161A"))
+                }
+                Text(title)
+                Spacer()
+            }
+            .font(.system(size: 13))
+            .foregroundColor(Color(hex: "#15161A"))
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(AddMenuActionButtonStyle(isHovered: hoveredAddMenuAction == title))
+        .onHover { isHovered in
+            hoveredAddMenuAction = isHovered ? title : nil
+        }
     }
 
     private var searchExitControl: some View {
@@ -1682,8 +1853,11 @@ private struct ClipboardWorkspace: View {
         if selectedItem?.id == item.id {
             selectedItem = filteredItems.first { $0.id != item.id }
         }
-        SyncEngine.shared.deleteHistoryItem(item)
-        AirclipAlertCenter.shared.show("Clip deleted", kind: .success)
+        pendingDeletions.schedule(item)
+        AirclipAlertCenter.shared.show("Clip deleted", actionTitle: "Undo") {
+            pendingDeletions.undo(item.id)
+            selectedItem = item
+        }
     }
 
     private func deviceLabel(for item: ClipboardItem) -> String {
@@ -2942,6 +3116,22 @@ private struct GlassAddButtonStyle: ButtonStyle {
                 reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
                 value: configuration.isPressed
             )
+    }
+}
+
+private struct AddMenuActionButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let isHovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(hex: "#15161A").opacity(configuration.isPressed ? 0.10 : isHovered ? 0.055 : 0))
+            }
+            .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.985)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }
 
@@ -5364,4 +5554,129 @@ private struct SettingsActionRow: View {
                 }
         )
     }
+}
+
+private struct CameraCaptureSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var camera = AirclipCameraController()
+    let onCapture: (URL) -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack {
+                Text("Capture photo or video").font(.headline)
+                Spacer()
+                Button("Cancel") { dismiss() }
+            }
+            Group {
+                if camera.isReady {
+                    AirclipCameraPreview(session: camera.session)
+                } else {
+                    ContentUnavailableView("Camera unavailable", systemImage: "camera", description: Text(camera.errorMessage ?? "Connect a camera and allow access in System Settings."))
+                }
+            }
+            .frame(width: 520, height: 320)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 12) {
+                Button("Take photo") { camera.takePhoto() }
+                    .disabled(!camera.isReady || camera.isRecording)
+                Button(camera.isRecording ? "Stop recording" : "Record video") {
+                    if camera.isRecording { camera.stopRecording() } else { camera.startRecording() }
+                }
+                .disabled(!camera.isReady)
+                Spacer()
+                if camera.isRecording { Text("Recording…").foregroundColor(.red) }
+            }
+        }
+        .padding(24)
+        .onAppear {
+            camera.onCapture = onCapture
+            camera.start()
+        }
+        .onDisappear { camera.stop() }
+    }
+}
+
+private final class AirclipCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
+    let session = AVCaptureSession()
+    private let photoOutput = AVCapturePhotoOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    @Published var isReady = false
+    @Published var isRecording = false
+    @Published var errorMessage: String?
+    var onCapture: ((URL) -> Void)?
+    private var movieURL: URL?
+
+    func start() {
+        AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in
+            guard let self else { return }
+            guard allowed else {
+                DispatchQueue.main.async { self.errorMessage = "Allow Airclip to use the camera in System Settings." }
+                return
+            }
+            guard let device = AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  self.session.canAddInput(input) else {
+                DispatchQueue.main.async { self.errorMessage = "No available camera was found." }
+                return
+            }
+            self.session.beginConfiguration()
+            self.session.addInput(input)
+            if self.session.canAddOutput(self.photoOutput) { self.session.addOutput(self.photoOutput) }
+            if self.session.canAddOutput(self.movieOutput) { self.session.addOutput(self.movieOutput) }
+            self.session.commitConfiguration()
+            self.session.startRunning()
+            DispatchQueue.main.async { self.isReady = true }
+        }
+    }
+
+    func stop() {
+        if movieOutput.isRecording { movieOutput.stopRecording() }
+        DispatchQueue.global(qos: .userInitiated).async { [session] in
+            if session.isRunning { session.stopRunning() }
+        }
+    }
+
+    func takePhoto() {
+        photoOutput.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+    }
+
+    func startRecording() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Airclip-\(UUID().uuidString).mov")
+        movieURL = url
+        movieOutput.startRecording(to: url, recordingDelegate: self)
+        isRecording = true
+    }
+
+    func stopRecording() { movieOutput.stopRecording() }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard error == nil, let data = photo.fileDataRepresentation() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Airclip-\(UUID().uuidString).jpg")
+        guard (try? data.write(to: url)) != nil else { return }
+        DispatchQueue.main.async { self.onCapture?(url) }
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
+        DispatchQueue.main.async {
+            self.isRecording = false
+            if error == nil { self.onCapture?(outputFileURL) }
+        }
+    }
+}
+
+private struct AirclipCameraPreview: NSViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        view.layer = layer
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }

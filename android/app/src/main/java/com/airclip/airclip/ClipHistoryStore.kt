@@ -116,10 +116,33 @@ fun detectClipKind(text: String): ClipKind {
     val t = text.trim()
     if (t.startsWith("http://") || t.startsWith("https://")) return ClipKind.URL
     if (parseClipboardColor(t) != null) return ClipKind.COLOR
+    if (normalizedWebUrl(t) != null) return ClipKind.URL
     val imageExts = listOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff")
     val ext = t.substringAfterLast('.', missingDelimiterValue = "").lowercase()
     if (ext in imageExts || t.startsWith("data:image/")) return ClipKind.IMAGE
     return ClipKind.TEXT
+}
+
+private val bareWebDomain = Regex(
+    """(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{1,5})?(?:[/?#][^\s]*)?$"""
+)
+private val fileLikeSuffixes = setOf(
+    "pdf", "txt", "csv", "json", "xml", "md", "zip", "rar", "7z", "doc", "docx",
+    "xls", "xlsx", "ppt", "pptx", "mp3", "mp4", "mov", "wav", "apk", "dmg",
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"
+)
+
+/** Returns a fetchable URL while leaving the original clipboard text untouched. */
+fun normalizedWebUrl(text: String): String? {
+    val value = text.trim()
+    if (value.startsWith("https://", ignoreCase = true) || value.startsWith("http://", ignoreCase = true)) {
+        return value
+    }
+    if (!bareWebDomain.matches(value)) return null
+    val host = value.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+    val suffix = host.substringAfterLast('.').lowercase()
+    if (suffix in fileLikeSuffixes) return null
+    return "https://$value"
 }
 
 internal fun parseClipboardColor(text: String): Long? {
@@ -348,6 +371,12 @@ object ClipHistoryStore {
         val loaded = try {
             prepareForStorage(prune(deduplicate(raw.mapNotNull(::sanitize).filter {
                 HistoryMutationStore.accepts(context, it)
+            }.map { record ->
+                if (record.kind == ClipKind.IMAGE.name && !record.cipherHash.startsWith("p:")) {
+                    ImageClipboard.contentHash(context, record)?.let { hash ->
+                        record.copy(cipherHash = "p:$hash")
+                    } ?: record
+                } else record
             })))
         } catch (error: Exception) {
             throw IllegalStateException("Could not prepare persisted history; keeping it intact", error)

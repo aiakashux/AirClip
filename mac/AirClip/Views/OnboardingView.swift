@@ -39,6 +39,7 @@ struct OnboardingView: View {
 
                 if step == .choice {
                     MacInitialSplashScreen(
+                        viewportSize: size,
                         onJoin: {
                             presentJoinModal()
                         },
@@ -408,7 +409,9 @@ private enum MacInitialSplashMetrics {
     static let artworkCanvasHeight: CGFloat = 720
     static let artworkContentOffsetY: CGFloat = 40
     static let contentTop: CGFloat = 42
-    static let orbitCenter = CGPoint(x: 430, y: 179)
+    static func orbitCenter(for width: CGFloat) -> CGPoint {
+        CGPoint(x: width / 2, y: 179)
+    }
     static let titlebarArtworkCompensation: CGFloat = 12
     static let innerOrbitDiameter: CGFloat = 253.8521
     static let outerOrbitDiameter: CGFloat = 380
@@ -416,14 +419,16 @@ private enum MacInitialSplashMetrics {
 }
 
 private struct MacInitialSplashScreen: View {
+    let viewportSize: CGSize
     let onJoin: () -> Void
     let onCreate: () -> Void
 
     var body: some View {
+        let centerX = viewportSize.width / 2
         ZStack(alignment: .topLeading) {
             Color.bgBase
 
-            MacSplashArtwork()
+            MacSplashArtwork(width: viewportSize.width)
                 .offset(y: -MacInitialSplashMetrics.titlebarArtworkCompensation)
 
             Text("Copy anywhere. Paste everywhere.")
@@ -432,7 +437,7 @@ private struct MacInitialSplashScreen: View {
                 .foregroundStyle(Color.textPrimary)
                 .multilineTextAlignment(.center)
                 .frame(width: 341, height: 72)
-                .position(x: 429.5, y: 488)
+                .position(x: centerX, y: 488)
 
             HStack(spacing: 20) {
                 MacSplashButton(
@@ -454,32 +459,35 @@ private struct MacInitialSplashScreen: View {
                 )
             }
             .frame(width: 487, height: 60)
-            .position(x: 429.5, y: 578)
+            .position(x: centerX, y: 578)
         }
-        .frame(width: MacInitialSplashMetrics.width, height: MacInitialSplashMetrics.height)
+        .frame(width: viewportSize.width, height: viewportSize.height)
     }
 }
 
 private struct MacSplashArtwork: View {
+    let width: CGFloat
+
     var body: some View {
+        let orbitCenter = MacInitialSplashMetrics.orbitCenter(for: width)
         ZStack(alignment: .topLeading) {
             Circle()
                 .fill(Color(hex: "#7F8FF9"))
                 .frame(width: 613, height: 613)
                 .blur(radius: 119.2607)
-                .position(x: 430, y: 105.5)
+                .position(x: orbitCenter.x, y: 105.5)
 
             Circle()
                 .fill(Color(hex: "#2E47F0"))
                 .frame(width: 410.297, height: 410.297)
                 .blur(radius: 84.3991)
-                .position(x: 430.0035, y: 150.1485)
+                .position(x: orbitCenter.x, y: 150.1485)
 
             Circle()
                 .fill(Color(hex: "#070D30"))
                 .frame(width: 224.7522, height: 224.7522)
                 .blur(radius: 63.4630)
-                .position(x: 430, y: 179)
+                .position(orbitCenter)
 
             Circle()
                 .stroke(Color.white.opacity(0.10), lineWidth: 0.9066)
@@ -487,7 +495,7 @@ private struct MacSplashArtwork: View {
                     width: MacInitialSplashMetrics.innerOrbitDiameter,
                     height: MacInitialSplashMetrics.innerOrbitDiameter
                 )
-                .position(MacInitialSplashMetrics.orbitCenter)
+                .position(orbitCenter)
 
             Circle()
                 .stroke(Color.white.opacity(0.10), lineWidth: 0.9066)
@@ -495,22 +503,22 @@ private struct MacSplashArtwork: View {
                     width: MacInitialSplashMetrics.outerOrbitDiameter,
                     height: MacInitialSplashMetrics.outerOrbitDiameter
                 )
-                .position(MacInitialSplashMetrics.orbitCenter)
+                .position(orbitCenter)
 
-            MacSplashOrbitingShapes()
+            MacSplashOrbitingShapes(center: orbitCenter)
 
             MacSplashSVGImage(svg: MacSplashSVG.logo)
                 .frame(width: 195, height: 50)
-                .position(MacInitialSplashMetrics.orbitCenter)
+                .position(orbitCenter)
         }
         .offset(y: MacInitialSplashMetrics.artworkContentOffsetY)
-        .frame(width: MacInitialSplashMetrics.width, height: MacInitialSplashMetrics.artworkCanvasHeight)
+        .frame(width: width, height: MacInitialSplashMetrics.artworkCanvasHeight)
         .clipped()
     }
 }
 
 private struct MacSplashOrbitingShapes: View {
-    private let center = MacInitialSplashMetrics.orbitCenter
+    let center: CGPoint
     private let duration: TimeInterval = 20
 
     var body: some View {

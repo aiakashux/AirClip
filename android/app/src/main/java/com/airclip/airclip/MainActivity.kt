@@ -2,6 +2,7 @@ package com.airclip.airclip
 
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -15,15 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,7 +41,6 @@ import com.airclip.airclip.device.PairingState
 import com.airclip.airclip.ui.screens.MainScreen
 import com.airclip.airclip.ui.screens.OnboardingScreen
 import com.airclip.airclip.ui.screens.SyncActivityToast
-import com.airclip.airclip.ui.screens.copyRecordToClipboard
 import com.airclip.airclip.ui.theme.AirclipTheme
 import kotlinx.coroutines.launch
 
@@ -61,6 +53,17 @@ internal fun configureComposeVelocityTracking() {
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+
+    override fun onResume() {
+        super.onResume()
+        SyncEngine.setActivityForeground(true)
+    }
+
+    override fun onPause() {
+        SyncEngine.setActivityForeground(false)
+        viewModel.uiState.value.activityNotice?.let { viewModel.clearActivityNotice(it.id) }
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,19 +98,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    var toastBounds by remember { mutableStateOf(Rect.Zero) }
-                    Box(modifier = Modifier.fillMaxSize().pointerInput(uiState.activityNotice?.id, toastBounds) {
-                        val notice = uiState.activityNotice ?: return@pointerInput
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val down = event.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
-                                if (toastBounds != Rect.Zero && !toastBounds.contains(down.position)) {
-                                    viewModel.clearActivityNotice(notice.id)
-                                }
-                            }
-                        }
-                    }) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedContent(
                             targetState = isPaired,
                             transitionSpec = {
@@ -124,15 +115,23 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (isPaired) {
-                            uiState.activityNotice?.let { notice ->
+                            uiState.activityNotice?.takeIf {
+                                SystemClock.elapsedRealtime() - it.createdAtElapsedMs <= 5_000L
+                            }?.let { notice ->
                                 SyncActivityToast(
                                     notice = notice,
                                     onDismiss = { viewModel.clearActivityNotice(notice.id) },
-                                    onCopy = { copyRecordToClipboard(this@MainActivity, notice.record) },
                                     modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(top = with(density) { WindowInsets.statusBars.getTop(this).toDp() } + 12.dp)
-                                        .onGloballyPositioned { toastBounds = it.boundsInRoot() }
+                                        .align(Alignment.BottomCenter)
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 0.dp,
+                                        )
+                                        .padding(
+                                            bottom = with(density) {
+                                                WindowInsets.navigationBars.getBottom(this).toDp()
+                                            } + 88.dp,
+                                        )
                                         .zIndex(10f),
                                 )
                             }

@@ -50,7 +50,7 @@ data class SyncActivityNotice(
     val title: String,
     val senderName: String? = null,
     val received: Boolean,
-    val record: ClipItemRecord,
+    val createdAtElapsedMs: Long,
 )
 
 const val FILE_PREVIEW_MAX_BYTES = 3L * 1024L * 1024L
@@ -78,8 +78,17 @@ object SyncEngine {
     private val _activityNotice = MutableStateFlow<SyncActivityNotice?>(null)
     val activityNotice: StateFlow<SyncActivityNotice?> = _activityNotice
     private val activityNoticeSequence = AtomicLong(0L)
+    @Volatile private var activityForeground = false
 
+    @Synchronized
+    fun setActivityForeground(foreground: Boolean) {
+        activityForeground = foreground
+        if (!foreground) _activityNotice.value = null
+    }
+
+    @Synchronized
     private fun showActivityNotice(record: ClipItemRecord, received: Boolean) {
+        if (!activityForeground) return
         val isFileOrImage = record.kind == ClipKind.FILE.name || record.kind == ClipKind.IMAGE.name
         if (!received && !isFileOrImage) return
         val fileKind = record.file?.mimeType.orEmpty().let { mime ->
@@ -92,14 +101,20 @@ object SyncEngine {
         val displayKind = fileKind ?: record.kind
         val title = when (record.kind) {
             ClipKind.FILE.name -> record.file?.name ?: record.contentText ?: record.preview
-            ClipKind.IMAGE.name -> record.contentText?.takeIf { it.isNotBlank() } ?: record.imageFileName ?: "Image"
+            ClipKind.IMAGE.name -> record.imageFileName?.takeIf { it.isNotBlank() }
+                ?: record.contentText?.takeIf { it.isNotBlank() }
+                ?: "Image"
             ClipKind.COLOR.name -> record.contentText ?: record.preview
             else -> record.contentText ?: record.preview
         }.ifBlank { "Shared with your space" }
         val sender = if (received) {
             AirclipIdentity.pairedDevices[record.fromDeviceId]?.deviceName ?: "A device"
         } else null
-        _activityNotice.value = SyncActivityNotice(activityNoticeSequence.incrementAndGet(), displayKind, title, sender, received, record)
+        if (!activityForeground) return
+        _activityNotice.value = SyncActivityNotice(
+            activityNoticeSequence.incrementAndGet(), displayKind, title, sender, received,
+            android.os.SystemClock.elapsedRealtime(),
+        )
     }
 
     fun clearActivityNotice(id: Long) {
@@ -453,13 +468,14 @@ object SyncEngine {
         markLocalActivity()
         return try {
             val displayText = label.ifBlank { "Shared image" }
-            val hash = imageDataBase64.toByteArray(Charsets.UTF_8).sha256Hex()
+            val hash = ImageClipboard.contentHash(imageDataBase64)?.let { "p:$it" }
+                ?: imageDataBase64.toByteArray(Charsets.UTF_8).sha256Hex().take(16)
             val record = ClipItemRecord(
                 messageId = UUID.randomUUID().toString(),
                 seq = 0L,
                 fromDeviceId = AirclipIdentity.deviceId ?: "self",
                 timestampMs = System.currentTimeMillis(),
-                cipherHash = hash.take(16),
+                cipherHash = hash,
                 preview = displayText.take(40),
                 contentText = displayText,
                 kind = ClipKind.IMAGE.name,
@@ -730,14 +746,17 @@ object SyncEngine {
                 val payload = ClipboardWirePayload.decode(String(plain, Charsets.UTF_8))
                 val text = payload.text
                 val hashSource = payload.imageDataBase64 ?: text
-                val hash = hashSource.toByteArray(Charsets.UTF_8).sha256Hex()
+                val hash = if (payload.kind == ClipKind.IMAGE) {
+                    ImageClipboard.contentHash(payload.imageDataBase64)?.let { "p:$it" }
+                        ?: hashSource.toByteArray(Charsets.UTF_8).sha256Hex().take(16)
+                } else hashSource.toByteArray(Charsets.UTF_8).sha256Hex().take(16)
 
                 val record = ClipItemRecord(
                     messageId    = messageId,
                     seq          = 0L,
                     fromDeviceId = fromDeviceId,
                     timestampMs  = timestampMs,
-                    cipherHash   = hash.take(16),
+                    cipherHash   = hash,
                     preview      = text.take(40),
                     contentText  = text,
                     kind         = payload.kind.name,
@@ -747,6 +766,16 @@ object SyncEngine {
                 )
                 val shouldAutoDownload = payload.kind == ClipKind.FILE &&
                     record.file?.size?.let { it <= FILE_AUTO_DOWNLOAD_MAX_BYTES } == true
+                // Retries and clipboard-manager rewrites must not copy or announce
+                // content already in history, even when a peer assigned a new ID.
+                if (_clipHistory.value.any { existing ->
+                        existing.messageId == messageId ||
+                            (record.kind != ClipKind.FILE.name &&
+                                existing.kind == record.kind && existing.cipherHash == record.cipherHash)
+                    }) {
+                    Log.d(TAG, "Duplicate inbound clip ignored")
+                    return@launch
+                }
                 if (payload.kind != ClipKind.FILE &&
                     (payload.kind != ClipKind.IMAGE || !ImageClipboard.copy(ctx, record))) {
                     val clip = ClipData.newPlainText("Airclip", text)
@@ -803,13 +832,16 @@ object SyncEngine {
                 val payload = ClipboardWirePayload.decode(String(plain, Charsets.UTF_8))
                 val text = payload.text
                 val hashSource = payload.imageDataBase64 ?: text
-                val hash = hashSource.toByteArray(Charsets.UTF_8).sha256Hex()
+                val hash = if (payload.kind == ClipKind.IMAGE) {
+                    ImageClipboard.contentHash(payload.imageDataBase64)?.let { "p:$it" }
+                        ?: hashSource.toByteArray(Charsets.UTF_8).sha256Hex().take(16)
+                } else hashSource.toByteArray(Charsets.UTF_8).sha256Hex().take(16)
                 val record = ClipItemRecord(
                     messageId    = msgId,
                     seq          = 0L,
                     fromDeviceId = fromDeviceId,
                     timestampMs  = ts,
-                    cipherHash   = hash.take(16),
+                    cipherHash   = hash,
                     preview      = text.take(40),
                     contentText  = text,
                     kind         = payload.kind.name,
@@ -957,13 +989,12 @@ object SyncEngine {
         }
     }
 
-    fun deleteHistoryItem(context: Context, record: ClipItemRecord) {
+    fun deleteHistoryItem(context: Context, record: ClipItemRecord): Job =
         scope.launch {
             HistoryMutationStore.recordDelete(context, record.messageId, record.fromDeviceId, record.timestampMs)
             _clipHistory.value = ClipHistoryStore.remove(context, record.messageId)
             PeerManager.broadcastHistoryDelete(record.messageId, record.fromDeviceId, record.timestampMs)
         }
-    }
 
     fun clearHistory(context: Context) {
         val throughMs = System.currentTimeMillis()

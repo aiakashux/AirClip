@@ -52,7 +52,7 @@ extension Color {
     static let accentDeep     = adaptive("#A59DFF", light: "#6740BF")
     static let primaryButtonFill = Color(hex: "#000000")                // filled primary buttons
 
-    static let onDestructive = adaptive("#101113", light: "#FFFFFF")
+    static let onDestructive = Color.white
 
     // MARK: Semantic status
 

@@ -106,7 +106,7 @@ fun AirclipEmptyState(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(c.bgElevated)
+                        .background(if (c.isDark) Color(0xFF222325) else c.bgElevated)
                         .border(0.5.dp, c.borderSubtle, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -430,7 +430,7 @@ class AirclipAlertHostState internal constructor(private val scope: CoroutineSco
         dismissJob?.cancel()
         val item = AirclipAlertItem(message = message, kind = kind, actionLabel = actionLabel, action = action)
         current = item
-        val duration = if (actionLabel != null) 5_000L else if (kind == AirclipAlertKind.DANGER) 4_500L else 2_800L
+        val duration = if (actionLabel != null) 5_000L else if (kind == AirclipAlertKind.DANGER) 4_000L else 3_000L
         dismissJob = scope.launch {
             delay(duration)
             if (current?.id == item.id) dismiss()
@@ -506,6 +506,7 @@ private fun AirclipBottomAlert(
     Row(
         modifier = modifier
             .widthIn(max = 520.dp)
+            .heightIn(min = 48.dp)
             .shadow(
                 elevation = 8.dp,
                 shape = RoundedCornerShape(16.dp),
@@ -515,7 +516,7 @@ private fun AirclipBottomAlert(
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF1C1C1E))
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -534,7 +535,7 @@ private fun AirclipBottomAlert(
                     painter = painterResource(it),
                     contentDescription = null,
                     tint = foreground,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Text(

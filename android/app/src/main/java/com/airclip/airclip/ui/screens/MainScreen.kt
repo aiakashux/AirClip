@@ -1,5 +1,11 @@
 package com.airclip.airclip.ui.screens
 
+import android.Manifest
+import android.content.ClipData
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -9,11 +15,10 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.LocalIndication
@@ -29,25 +34,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.core.content.ContextCompat
 import com.airclip.airclip.AppAppearanceSetting
+import com.airclip.airclip.ClipLayoutStyle
 import com.airclip.airclip.ClipItemRecord
 import com.airclip.airclip.PairedDevice
 import com.airclip.airclip.R
@@ -97,6 +98,7 @@ data class DevicesTabUiState(
 @Immutable
 data class SettingsTabUiState(
     val appearanceSetting: AppAppearanceSetting,
+    val layoutStyle: ClipLayoutStyle,
     val historyDepth: Int,
     val syncMode: SyncMode,
     val analyticsEnabled: Boolean,
@@ -109,10 +111,46 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
     val c = LocalAirclipColors.current
     val context = LocalContext.current
     var showDeviceCodeInput by remember { mutableStateOf(false) }
+    var searchActive by remember { mutableStateOf(false) }
+    var addExpanded by remember { mutableStateOf(false) }
+    var composingText by remember { mutableStateOf(false) }
+    var textDraft by remember { mutableStateOf("") }
+    var showingCamera by remember { mutableStateOf(false) }
     var currentTab by remember {
         mutableStateOf(if (uiState.openDevicesOnFirstLaunch) Tab.DEVICES else Tab.HOME)
     }
     val alertHostState = rememberAirclipAlertHostState()
+    BackHandler(enabled = addExpanded) { addExpanded = false }
+    val share: (Intent) -> Unit = { intent ->
+        context.startActivity(intent.setClass(context, com.airclip.airclip.share.AirclipShareActivity::class.java))
+    }
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            share(Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+                type = if (uris.size == 1) context.contentResolver.getType(uris.first()) ?: "application/octet-stream" else "*/*"
+                if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.first())
+                else putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        }
+    }
+    val cameraPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            showingCamera = true
+        } else {
+            alertHostState.show("Camera access is needed to capture a photo or video")
+        }
+    }
+    fun openCamera() {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            alertHostState.show("This device has no camera")
+            return
+        }
+        val missing = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO).filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) showingCamera = true else cameraPermissions.launch(missing.toTypedArray())
+    }
     val homeListState = rememberLazyListState()
     val savedListState = rememberLazyListState()
     val devicesListState = rememberLazyListState()
@@ -144,6 +182,7 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
     }
     val settingsTabState = remember(
         uiState.appearanceSetting,
+        uiState.layoutStyle,
         uiState.historyDepth,
         uiState.syncMode,
         uiState.analyticsEnabled,
@@ -152,6 +191,7 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
     ) {
         SettingsTabUiState(
             appearanceSetting = uiState.appearanceSetting,
+            layoutStyle = uiState.layoutStyle,
             historyDepth = uiState.historyDepth,
             syncMode = uiState.syncMode,
             analyticsEnabled = uiState.analyticsEnabled,
@@ -165,12 +205,16 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
             viewModel.onInitialDevicesTabShown()
         }
     }
+    LaunchedEffect(currentTab, searchActive) {
+        if ((currentTab != Tab.HOME && currentTab != Tab.SAVED) || searchActive) addExpanded = false
+    }
 
     CompositionLocalProvider(LocalAirclipAlertHostState provides alertHostState) {
+      Box(Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {
                 AnimatedVisibility(
-                    visible = !showDeviceCodeInput,
+                    visible = !showDeviceCodeInput && !searchActive && !showingCamera,
                     enter = fadeIn(tween(120, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))),
                     exit = fadeOut(tween(120)),
                 ) {
@@ -200,8 +244,10 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
                         Tab.HOME, Tab.SAVED -> ClipboardScreen(
                             viewModel,
                             clipboardTabState,
+                            layoutStyle = uiState.layoutStyle,
                             listState = if (tab == Tab.SAVED) savedListState else homeListState,
                             savedTab = tab == Tab.SAVED,
+                            onSearchActiveChange = { searchActive = it },
                         )
                         Tab.DEVICES -> DevicesScreen(
                             viewModel, devicesTabState, listState = devicesListState,
@@ -216,11 +262,53 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
                     state = alertHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 28.dp),
                 )
 
             }
         }
+        if ((currentTab == Tab.HOME || currentTab == Tab.SAVED) && !searchActive && !showingCamera) {
+            AirclipAddControls(
+                expanded = addExpanded,
+                bottomOffset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 88.dp,
+                onExpandedChange = { addExpanded = it },
+                onWriteText = { addExpanded = false; composingText = true },
+                onAttachFile = { addExpanded = false; documents.launch(arrayOf("*/*")) },
+                onOpenCamera = { addExpanded = false; openCamera() },
+            )
+        }
+        if (showingCamera) {
+            AirclipCameraScreen(
+                onClose = { showingCamera = false },
+                onCaptured = { uri, mimeType ->
+                    showingCamera = false
+                    share(Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newUri(context.contentResolver, "Airclip capture", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
+                },
+                onError = { showingCamera = false; alertHostState.show(it) },
+            )
+        }
+        AirclipTextComposerSheet(
+            visible = composingText,
+            draft = textDraft,
+            onDraftChange = { textDraft = it },
+            onDismiss = { composingText = false },
+            onShare = {
+                if (textDraft.isNotBlank()) {
+                    share(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, textDraft)
+                    })
+                    textDraft = ""
+                    composingText = false
+                }
+            },
+        )
+      }
     }
 
     uiState.updateInfo?.let { info ->
@@ -248,114 +336,88 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SyncActivityToast(
     notice: com.airclip.airclip.SyncActivityNotice,
     onDismiss: () -> Unit,
-    onCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAirclipColors.current
-    val toastBackground = Color(0xFF252525)
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var copied by remember(notice.id) { mutableStateOf(false) }
-    val message = if (copied) "Copied" else if (notice.received && notice.kind != "TEXT" && notice.kind != "EMAIL" && !notice.senderName.isNullOrBlank()) {
+    val message = if (notice.received && notice.kind != "TEXT" && notice.kind != "EMAIL" && !notice.senderName.isNullOrBlank()) {
         "${notice.title} · from ${notice.senderName}"
     } else {
         notice.title.ifBlank { "Shared with your space" }
     }
-    val toastWidth = (message.length * 6.5f + 52f).coerceIn(160f, 220f).dp
     var visible by remember(notice.id) { mutableStateOf(false) }
-    val availableTextWidth = toastWidth.value - 52f
-    val estimatedScrollMs = (((message.length * 7.2f) - availableTextWidth).coerceAtLeast(0f) / 24f * 1000f).toLong() + 650L
-    LaunchedEffect(notice.id, lifecycle, copied) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            visible = true
-            delay(if (copied) 1_000L else minOf(10_000L, if (estimatedScrollMs > 650L) estimatedScrollMs + 1_000L else 10_000L))
-            visible = false
-            delay(180)
-            onDismiss()
-        }
+    LaunchedEffect(notice.id) {
+        visible = true
+        delay(3_000L)
+        visible = false
+        delay(180L)
+        onDismiss()
     }
-    val scale by animateFloatAsState(if (visible) 1f else 0.96f, spring(dampingRatio = 0.72f, stiffness = 420f), label = "sync toast scale")
-    val rotation by animateFloatAsState(if (visible) 0f else 9f, spring(dampingRatio = 0.78f, stiffness = 380f), label = "sync toast rotation")
-    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(if (visible) 180 else 140), label = "sync toast alpha")
 
-    Box(modifier = modifier.width(toastWidth).height(36.dp)
-        .clip(RoundedCornerShape(50))
-        .background(toastBackground)
-        .clickable {
-            if (!copied) {
-                onCopy()
-                copied = true
+    val colorValue = if (notice.kind == "COLOR") parseClipboardColor(notice.title)?.let { Color(it.toInt()) } else null
+    val iconRes = when (notice.kind) {
+        "URL" -> R.drawable.ic_filter_type_link_stroke
+        "IMAGE" -> R.drawable.ic_filter_type_image_stroke
+        "FILE" -> R.drawable.ic_filter_type_file_stroke
+        "AUDIO" -> R.drawable.ic_filter_type_audio_stroke
+        "VIDEO" -> R.drawable.ic_filter_type_video_stroke
+        "COLOR" -> R.drawable.ic_filter_type_color_stroke
+        else -> R.drawable.ic_filter_type_text_stroke
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val requestedWidth = (message.length * 7f + 88f).coerceIn(208f, 360f).dp
+        val toastWidth = minOf(requestedWidth, maxWidth)
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(180, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) +
+                slideInVertically(tween(180, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 3 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+        ) {
+            Row(
+                modifier = Modifier
+                    .width(toastWidth)
+                    .heightIn(min = 48.dp)
+                    .shadow(8.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1C1C1E))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (colorValue != null) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colorValue)
+                            .border(0.5.dp, c.borderDefault, RoundedCornerShape(4.dp)),
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = message,
+                    modifier = Modifier.weight(1f),
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        .graphicsLayer {
-        this.alpha = alpha
-        scaleX = scale
-        scaleY = scale
-        rotationY = rotation
-        cameraDistance = 18 * density
-    }) {
-        val colorValue = if (notice.kind == "COLOR") parseClipboardColor(notice.title)?.let { Color(it.toInt()) } else null
-        val iconRes = when (notice.kind) {
-            "URL" -> R.drawable.ic_activity_toast_link_solid
-            "IMAGE" -> R.drawable.ic_activity_toast_image_solid
-            "FILE" -> R.drawable.ic_activity_toast_file_solid
-            "AUDIO" -> R.drawable.ic_activity_toast_audio_solid
-            "VIDEO" -> R.drawable.ic_activity_toast_video_solid
-            "COLOR" -> R.drawable.ic_activity_toast_color_solid
-            else -> R.drawable.ic_activity_toast_text_solid
-        }
-
-        Text(
-            text = message,
-            modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth().padding(start = 38.dp)
-                .basicMarquee(iterations = 1, initialDelayMillis = 650, velocity = 24.dp),
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Box(
-            Modifier.align(Alignment.CenterStart).fillMaxHeight().width(64.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to toastBackground,
-                        0.625f to toastBackground,
-                        1f to toastBackground.copy(alpha = 0f),
-                    ),
-                ),
-        )
-        Box(
-            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(64.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to toastBackground.copy(alpha = 0f),
-                        0.6131f to toastBackground.copy(alpha = 0.8f),
-                        1f to toastBackground,
-                    ),
-                ),
-        )
-        if (colorValue != null) {
-            Box(
-                Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(12.dp)
-                    .clip(RoundedCornerShape(3.dp)).background(colorValue)
-                    .border(0.5.dp, c.borderDefault, RoundedCornerShape(3.dp)),
-            )
-        } else {
-            Image(
-                painter = painterResource(iconRes),
-                contentDescription = if (notice.received) "Received from ${notice.senderName ?: "a device"}" else "Shared to your space",
-                modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(16.dp),
-            )
-        }
-        Box(
-            Modifier.align(Alignment.TopCenter).offset(y = (-14).dp).size(175.dp, 28.dp)
-                .background(Color(0xFFDD9F7E).copy(alpha = 0.5f), RoundedCornerShape(50))
-                .blur(15.dp),
-        )
     }
 }
 
@@ -370,7 +432,7 @@ private fun AirclipBottomNavigation(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.bgBase)
+            .background(if (c.isDark) Color(0xFF121416) else c.bgBase)
             .padding(bottom = navigationBarBottom),
     ) {
         HorizontalDivider(
@@ -406,7 +468,7 @@ private fun AirclipBottomNavigationItem(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val itemColor by animateColorAsState(
-        targetValue = if (isSelected) c.accent else c.textSecondary,
+        targetValue = if (isSelected) c.accent else c.textPrimary,
         animationSpec = tween(140),
         label = "navigation color",
     )
@@ -424,7 +486,7 @@ private fun AirclipBottomNavigationItem(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(vertical = 8.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -448,8 +510,8 @@ private fun AirclipBottomNavigationItem(
             text = item.label,
             modifier = Modifier.fillMaxWidth(),
             color = itemColor,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
         )

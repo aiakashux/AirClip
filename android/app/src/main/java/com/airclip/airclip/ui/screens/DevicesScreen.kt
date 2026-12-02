@@ -419,14 +419,14 @@ private fun DevicesPageHeader(
             .fillMaxWidth()
             .background(c.bgBase)
             .padding(top = statusBarTop + 4.dp)
-            .height(80.dp)
-            .padding(horizontal = 20.dp),
+            .height(56.dp)
+            .padding(start = 20.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             "Devices",
-            fontSize = 36.sp,
-            lineHeight = 40.sp,
+            fontSize = 28.sp,
+            lineHeight = 32.sp,
             fontFamily = BearyFontFamily,
             fontWeight = FontWeight.Normal,
             color = c.textPrimary,
@@ -436,7 +436,7 @@ private fun DevicesPageHeader(
         Spacer(Modifier.weight(1f))
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(c.bgBase.copy(alpha = 0.8f))
                 .clickable(
@@ -491,7 +491,7 @@ private fun NetworkStatusCard(
                 spotColor = Color.Black.copy(alpha = 0.08f),
             )
             .clip(RoundedCornerShape(16.dp))
-            .background(if (c.isDark) c.bgElevated else Color(0xFFF7F7F7))
+            .background(if (c.isDark) Color(0xFF222325) else Color(0xFFF7F7F7))
             .then(
                 if (needsPermission) {
                     Modifier.clickable(role = Role.Button, onClick = onPermissionRequest)

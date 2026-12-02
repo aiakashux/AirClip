@@ -223,7 +223,7 @@ final class AirclipAlertCenter: ObservableObject {
         dismissTask?.cancel()
         let item = AirclipAlertItem(message: message, kind: kind, actionTitle: actionTitle, action: action)
         current = item
-        let duration = actionTitle == nil ? (kind == .danger ? 4.5 : 2.8) : 5.0
+        let duration = actionTitle == nil ? (kind == .danger ? 4.0 : 3.0) : 5.0
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled, self?.current?.id == item.id else { return }
@@ -241,6 +241,32 @@ final class AirclipAlertCenter: ObservableObject {
         let action = current?.action
         dismiss()
         action?()
+    }
+}
+
+@MainActor
+final class PendingClipDeletionCenter: ObservableObject {
+    static let shared = PendingClipDeletionCenter()
+
+    @Published private(set) var pendingIDs = Set<UUID>()
+    private var deleteTasks: [UUID: Task<Void, Never>] = [:]
+
+    func schedule(_ item: ClipboardItem) {
+        guard deleteTasks[item.id] == nil else { return }
+        pendingIDs.insert(item.id)
+        deleteTasks[item.id] = Task { [weak self] in
+            // Commit after the five-second Undo action has disappeared.
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            self?.deleteTasks[item.id] = nil
+            self?.pendingIDs.remove(item.id)
+            SyncEngine.shared.deleteHistoryItem(item)
+        }
+    }
+
+    func undo(_ id: UUID) {
+        deleteTasks.removeValue(forKey: id)?.cancel()
+        pendingIDs.remove(id)
     }
 }
 
