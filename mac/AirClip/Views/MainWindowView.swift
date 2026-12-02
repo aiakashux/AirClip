@@ -8,6 +8,8 @@ import QuickLookUI
 import Carbon
 import UniformTypeIdentifiers
 import ImageIO
+import QuickLookThumbnailing
+import CoreImage
 
 private enum ClipboardRowThumbnailCache {
     private static let cache: NSCache<NSString, NSImage> = {
@@ -31,6 +33,45 @@ private enum ClipboardRowThumbnailCache {
                 ] as CFDictionary
               ) else { return nil }
 
+        let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+        cache.setObject(image, forKey: key, cost: thumbnail.width * thumbnail.height * 4)
+        return image
+    }
+}
+
+private enum GalleryCardPalette {
+    static let light = ["#F9E7E7", "#F9F9E7", "#E7F9ED", "#E7F9F9", "#E7EDF9", "#F9E7F6"]
+    static let dark = ["#2B1C1C", "#252518", "#192A1E", "#182A2A", "#1D2534", "#32202F"]
+
+    static func color(for id: UUID, darkMode: Bool) -> Color {
+        // Java's String.hashCode matches the Android gallery's stable assignment.
+        var hash: Int32 = 0
+        for unit in id.uuidString.lowercased().utf16 {
+            hash = hash &* 31 &+ Int32(unit)
+        }
+        let palette = darkMode ? dark : light
+        let index = Int(UInt32(bitPattern: hash) & 0x7fff_ffff) % palette.count
+        return Color(hex: palette[index])
+    }
+}
+
+private enum GalleryImageCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for item: ClipboardItem) -> NSImage? {
+        let key = item.id.uuidString as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let data = item.imageData,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 512,
+              ] as CFDictionary) else { return nil }
         let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
         cache.setObject(image, forKey: key, cost: thumbnail.width * thumbnail.height * 4)
         return image
@@ -163,6 +204,45 @@ private enum MainPage: String, CaseIterable {
     }
 }
 
+private struct GalleryHeaderBackdropBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> BackdropBlurView {
+        BackdropBlurView(frame: .zero)
+    }
+
+    func updateNSView(_ view: BackdropBlurView, context: Context) {}
+
+    final class BackdropBlurView: NSView {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layerUsesCoreImageFilters = true
+            layer?.masksToBounds = true
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.001).cgColor
+            updateBlur()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            updateBlur()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            updateBlur()
+        }
+
+        private func updateBlur() {
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+            let radiusInPixels = 8 * scale
+            if let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: radiusInPixels]) {
+                layer?.backgroundFilters = [blur]
+            }
+        }
+    }
+}
+
 private enum MainWindowLayout {
     static let windowWidth: CGFloat = 940
     static let windowHeight: CGFloat = 674
@@ -182,7 +262,8 @@ private enum MainWindowLayout {
     static let searchBarContentHorizontalInset: CGFloat = 16
     static let listHeaderHorizontalInset: CGFloat = 24
     static let listRowHorizontalInset: CGFloat = 16
-    static let listSearchHeight: CGFloat = 68
+    static let listSearchHeight: CGFloat = 76
+    static let gallerySearchHeight: CGFloat = 84
     static let filterRowTopGap: CGFloat = 8
     static let previewMinWidth: CGFloat = 240
     static let navIconSize: CGFloat = 20
@@ -201,6 +282,8 @@ private enum MainWindowLayout {
     static let actionBarHeight: CGFloat = 44
     static let filePreviewCornerRadius: CGFloat = 12
     static let previewTopInset: CGFloat = 32
+    static let previewFadeHeight: CGFloat = 88
+    static let previewLeadingCornerRadius: CGFloat = 16
     static let previewLeadingInset: CGFloat = 32
     static let previewTrailingInset: CGFloat = 32
     static let previewBottomInset: CGFloat = 108
@@ -950,6 +1033,7 @@ private struct ClipboardHistoryRow<Badge: View>: View {
 }
 
 private struct ClipboardWorkspace: View {
+    @AppStorage("clipLayoutStyle") private var clipLayoutStyle = "gallery"
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -978,6 +1062,7 @@ private struct ClipboardWorkspace: View {
     @State private var hoveredAddMenuAction: String?
     @State private var showTextComposer = false
     @State private var textDraft = ""
+    @State private var galleryPreviewPresented = false
     @FocusState private var searchFocused: Bool
 
     private var filteredItems: [ClipboardItem] {
@@ -1027,9 +1112,15 @@ private struct ClipboardWorkspace: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            listPane
-            previewPane
+        Group {
+            if clipLayoutStyle == "list" {
+                HStack(spacing: 0) {
+                    listPane
+                    previewPane(width: previewWidth, height: workspaceHeight)
+                }
+            } else {
+                galleryPane
+            }
         }
         .frame(width: workspaceWidth, height: workspaceHeight)
         .overlay(alignment: .topLeading) {
@@ -1039,8 +1130,8 @@ private struct ClipboardWorkspace: View {
                         .contentShape(Rectangle())
                         .onTapGesture { closeAddMenu() }
                     addMenu
-                        .padding(.leading, MainWindowLayout.listWidth - 236 - MainWindowLayout.listSearchHorizontalInset)
-                        .padding(.top, MainWindowLayout.listSearchHeight + 4)
+                        .padding(.leading, (clipLayoutStyle == "list" ? MainWindowLayout.listWidth : galleryGridWidth(for: workspaceWidth)) - 236 - MainWindowLayout.listSearchHorizontalInset)
+                        .padding(.top, (clipLayoutStyle == "list" ? MainWindowLayout.listSearchHeight : MainWindowLayout.gallerySearchHeight) + 4)
                 }
                 .frame(width: workspaceWidth, height: workspaceHeight)
                 .zIndex(10)
@@ -1059,6 +1150,10 @@ private struct ClipboardWorkspace: View {
             ensureSelection()
         }
         .onChange(of: filter) { _, _ in ensureSelection() }
+        .onChange(of: clipLayoutStyle) { _, _ in
+            if clipLayoutStyle == "list" { galleryPreviewPresented = false }
+            ensureSelection()
+        }
         .onChange(of: searchQuery) { _, _ in ensureSelection() }
         .onChange(of: selectedTypeFilter) { _, _ in ensureSelection() }
         .onReceive(NotificationCenter.default.publisher(for: .openHomeTab)) { _ in
@@ -1097,9 +1192,15 @@ private struct ClipboardWorkspace: View {
             return .handled
         }
         .onKeyPress(.escape) {
-            guard showAddMenu else { return .ignored }
-            closeAddMenu()
-            return .handled
+            if showAddMenu {
+                closeAddMenu()
+                return .handled
+            }
+            if galleryPreviewPresented {
+                closeGalleryPreview()
+                return .handled
+            }
+            return .ignored
         }
         .sheet(isPresented: $showTextComposer) {
             VStack(alignment: .leading, spacing: 16) {
@@ -1125,9 +1226,146 @@ private struct ClipboardWorkspace: View {
         }
     }
 
+    private var galleryPane: some View {
+        GeometryReader { geometry in
+            let hasPreview = galleryPreviewPresented && selectedItem != nil
+            let panelWidth = galleryPreviewPanelWidth(for: geometry.size.width)
+            let gridWidth = galleryGridWidth(for: geometry.size.width)
+            let columnCount = hasPreview ? 2 : max(2, Int((geometry.size.width - 16) / 210))
+
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    searchBar(width: gridWidth)
+                        .zIndex(1)
+                    if isShowingSearchFilterOptions {
+                        searchFilterOptions
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
+                    } else {
+                        if syncModeStore.mode == .manualOnly { manualSendRow }
+                        if filteredItems.isEmpty {
+                            emptyListState
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            galleryGrid(width: gridWidth, height: geometry.size.height - MainWindowLayout.gallerySearchHeight, columnCount: columnCount)
+                        }
+                    }
+                }
+                .frame(width: gridWidth, height: geometry.size.height, alignment: .topLeading)
+
+                if hasPreview {
+                    previewPane(width: panelWidth, height: geometry.size.height, showsCloseButton: true)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+        }
+        .frame(width: workspaceWidth, height: workspaceHeight, alignment: .topLeading)
+        .background(MainWindowPalette.card)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isShowingSearchFilterOptions)
+    }
+
+    private func galleryGrid(width: CGFloat, height: CGFloat, columnCount: Int) -> some View {
+        let columns = galleryColumns(count: columnCount, width: width)
+        return ScrollView {
+            HStack(alignment: .top, spacing: 16) {
+                ForEach(0..<columnCount, id: \.self) { column in
+                    LazyVStack(spacing: 16) {
+                        ForEach(columns[column]) { item in
+                            GalleryClipCard(
+                                item: item,
+                                timestamp: relativeTime(item.receivedAt),
+                                fileURL: syncEngine.availableFileURL(for: item),
+                                onOpen: { openGalleryPreview(item) },
+                                onCopy: { copy(item) },
+                                onSave: { toggleSaved(item) },
+                                onFileAction: { fileAction(item) },
+                                fileActionLabel: fileActionLabel(item),
+                                onDelete: { delete(item) }
+                            )
+                            .transition(animateRemoteInsertion ? remoteItemTransition : .opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .top)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, MainWindowLayout.gallerySearchHeight + 8)
+            .padding(.bottom, 24)
+            .animation(animateRemoteInsertion ? .spring(response: 0.28, dampingFraction: 0.82) : nil, value: filteredItems.map(\.id))
+        }
+        .scrollIndicators(.never)
+        .padding(.top, -MainWindowLayout.gallerySearchHeight)
+        .frame(width: width, height: height)
+    }
+
+    private func galleryPreviewPanelWidth(for width: CGFloat) -> CGFloat {
+        width / 2
+    }
+
+    private func galleryGridWidth(for width: CGFloat) -> CGFloat {
+        galleryPreviewPresented && selectedItem != nil
+            ? width - galleryPreviewPanelWidth(for: width)
+            : width
+    }
+
+    private func galleryColumns(count: Int, width: CGFloat) -> [[ClipboardItem]] {
+        var columns = Array(repeating: [ClipboardItem](), count: count)
+        var heights = Array(repeating: CGFloat.zero, count: count)
+        let cardWidth = (width - 32 - CGFloat(count - 1) * 16) / CGFloat(count)
+        for item in filteredItems {
+            let column = heights.enumerated().min { $0.element < $1.element }?.offset ?? 0
+            columns[column].append(item)
+            heights[column] += estimatedGalleryHeight(for: item, width: cardWidth) + 16
+        }
+        return columns
+    }
+
+    private func estimatedGalleryHeight(for item: ClipboardItem, width: CGFloat) -> CGFloat {
+        let metaHeight: CGFloat = 30
+        switch item.clipType {
+        case .text, .email:
+            let charactersPerLine = max(Int((width - 24) / 8), 1)
+            let lineCount = min(max((item.text.count + charactersPerLine - 1) / charactersPerLine, 1), 10)
+            return CGFloat(lineCount) * 24 + 24 + metaHeight
+        case .url:
+            return 112 + metaHeight
+        case .image:
+            // Keep column assignment cheap; full image decoding stays in visible cards.
+            return width + metaHeight
+        case .file:
+            if let metadata = item.fileMetadata,
+               let previewWidth = metadata.width, let previewHeight = metadata.height, previewWidth > 0 {
+                return width * CGFloat(previewHeight) / CGFloat(previewWidth) + metaHeight
+            }
+            return width + metaHeight
+        case .color:
+            return width + metaHeight
+        }
+    }
+
+    private func openGalleryPreview(_ item: ClipboardItem) {
+        searchFocused = false
+        withAnimation(galleryPreviewAnimation) {
+            selectedItem = item
+            galleryPreviewPresented = true
+        }
+    }
+
+    private func closeGalleryPreview() {
+        withAnimation(galleryPreviewAnimation) {
+            galleryPreviewPresented = false
+            selectedItem = nil
+        }
+    }
+
+    private var galleryPreviewAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.12) :
+            .timingCurve(0.25, 0.46, 0.45, 0.94, duration: 0.20)
+    }
+
     private var listPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            searchBar
+            searchBar(width: MainWindowLayout.listWidth)
             if isShowingSearchFilterOptions {
                 searchFilterOptions
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
@@ -1205,7 +1443,21 @@ private struct ClipboardWorkspace: View {
         filtersVisible = true
     }
 
-    private var searchBar: some View {
+    private func galleryHeaderFade(_ color: Color) -> LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: color, location: 0),
+                .init(color: color.opacity(0.85), location: 0.25),
+                .init(color: color.opacity(0.5), location: 0.5),
+                .init(color: color.opacity(0.3), location: 0.75),
+                .init(color: color.opacity(0), location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private func searchBar(width: CGFloat) -> some View {
         HStack(spacing: 14) {
             HStack(spacing: 8) {
                 AirclipIcon(.search, size: 16, variant: .stroke)
@@ -1276,8 +1528,22 @@ private struct ClipboardWorkspace: View {
         }
         .padding(.horizontal, MainWindowLayout.listSearchHorizontalInset)
         .padding(.top, 16)
-        .padding(.bottom, 8)
-        .frame(width: MainWindowLayout.listWidth, height: MainWindowLayout.listSearchHeight, alignment: .topLeading)
+        .padding(.bottom, clipLayoutStyle == "list" ? 16 : 24)
+        .frame(width: width,
+               height: clipLayoutStyle == "list" ? MainWindowLayout.listSearchHeight : MainWindowLayout.gallerySearchHeight,
+               alignment: .topLeading)
+        .background {
+            if clipLayoutStyle != "list" {
+                GalleryHeaderBackdropBlur()
+                    .mask {
+                        galleryHeaderFade(.white)
+                    }
+                    .overlay {
+                        galleryHeaderFade(MainWindowPalette.card)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var addMenu: some View {
@@ -1668,16 +1934,22 @@ private struct ClipboardWorkspace: View {
         Color.parseHex(item.text)
     }
 
-    private var previewPane: some View {
-        ZStack(alignment: .bottomTrailing) {
+    private func previewPane(width: CGFloat, height: CGFloat, showsCloseButton: Bool = false) -> some View {
+        let topInset = showsCloseButton ? MainWindowLayout.previewFadeHeight : MainWindowLayout.previewTopInset
+        let panelShape = UnevenRoundedRectangle(
+            topLeadingRadius: showsCloseButton ? MainWindowLayout.previewLeadingCornerRadius : 0,
+            bottomLeadingRadius: showsCloseButton ? MainWindowLayout.previewLeadingCornerRadius : 0,
+            style: .continuous
+        )
+        return ZStack(alignment: .bottomTrailing) {
             if let selectedItem {
                 ScrollView {
                     PreviewContent(
                         item: selectedItem,
                         sourceLabel: deviceLabel(for: selectedItem),
                         minimumHeight: max(
-                            workspaceHeight
-                                - MainWindowLayout.previewTopInset
+                            height
+                                - topInset
                                 - MainWindowLayout.previewBottomInset,
                             0
                         )
@@ -1685,7 +1957,7 @@ private struct ClipboardWorkspace: View {
                             QuickLookImagePreviewer.shared.show(imageData: imageData, name: name)
                         }
                     )
-                        .padding(.top, MainWindowLayout.previewTopInset)
+                        .padding(.top, topInset)
                         .padding(.leading, MainWindowLayout.previewLeadingInset)
                         .padding(.trailing, MainWindowLayout.previewTrailingInset)
                         .padding(.bottom, MainWindowLayout.previewBottomInset)
@@ -1693,19 +1965,16 @@ private struct ClipboardWorkspace: View {
                 .scrollIndicators(.never)
                 .id(selectedItemIdentity)
                 .transition(.opacity)
-                .background(MainWindowPalette.card)
-                .overlay(alignment: .bottom) {
-                    LinearGradient(
-                        colors: [
-                            MainWindowPalette.card.opacity(0.0),
-                            MainWindowPalette.card.opacity(0.92),
-                            MainWindowPalette.card
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 144)
-                    .allowsHitTesting(false)
+                .mask {
+                    VStack(spacing: 0) {
+                        if showsCloseButton {
+                            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                                .frame(height: MainWindowLayout.previewFadeHeight)
+                        }
+                        Color.white
+                        LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: MainWindowLayout.previewFadeHeight)
+                    }
                 }
 
                 FloatingActions(
@@ -1729,8 +1998,35 @@ private struct ClipboardWorkspace: View {
                     .transition(.opacity)
             }
         }
-        .frame(width: previewWidth, height: workspaceHeight)
-        .background(MainWindowPalette.card)
+        .frame(width: width, height: height)
+        .background {
+            if showsCloseButton {
+                ZStack {
+                    panelShape
+                        .fill(colorScheme == .dark ? MainWindowPalette.card : .white)
+                    Color.clear
+                        .glassEffect(.clear, in: panelShape)
+                }
+            } else {
+                MainWindowPalette.card
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if showsCloseButton {
+                Button(action: closeGalleryPreview) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(MainWindowPalette.secondaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GlassAddButtonStyle(isTinted: false))
+                .padding(16)
+                .help("Close preview")
+                .accessibilityLabel("Close preview")
+            }
+        }
+        .clipShape(panelShape)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selectedItemIdentity)
     }
 
@@ -1749,7 +2045,11 @@ private struct ClipboardWorkspace: View {
 
     private func ensureSelection() {
         if !selectedItemIsValid {
-            selectedItem = filteredItems.first
+            if clipLayoutStyle == "list" {
+                selectedItem = filteredItems.first
+            } else {
+                closeGalleryPreview()
+            }
         }
     }
 
@@ -1845,13 +2145,21 @@ private struct ClipboardWorkspace: View {
             AirclipAlertCenter.shared.show("Removed from Saved")
         }
         if filter == .saved && !item.isSaved {
-            selectedItem = filteredItems.first { $0.id != item.id }
+            if clipLayoutStyle == "list" {
+                selectedItem = filteredItems.first { $0.id != item.id }
+            } else {
+                closeGalleryPreview()
+            }
         }
     }
 
     private func delete(_ item: ClipboardItem) {
         if selectedItem?.id == item.id {
-            selectedItem = filteredItems.first { $0.id != item.id }
+            if clipLayoutStyle == "list" {
+                selectedItem = filteredItems.first { $0.id != item.id }
+            } else {
+                closeGalleryPreview()
+            }
         }
         pendingDeletions.schedule(item)
         AirclipAlertCenter.shared.show("Clip deleted", actionTitle: "Undo") {
@@ -1895,6 +2203,375 @@ private struct ClipboardWorkspace: View {
         return fmt.string(from: date)
     }
 
+}
+
+private struct GalleryClipCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let item: ClipboardItem
+    let timestamp: String
+    let fileURL: URL?
+    let onOpen: () -> Void
+    let onCopy: () -> Void
+    let onSave: () -> Void
+    let onFileAction: () -> Void
+    let fileActionLabel: String
+    let onDelete: () -> Void
+
+    @State private var linkPreview: LinkPreviewMetadata?
+    @State private var generatedFilePreview: NSImage?
+    @State private var videoPlaybackFailed = false
+    @State private var hovered = false
+
+    private var paletteColor: Color {
+        GalleryCardPalette.color(for: item.id, darkMode: colorScheme == .dark)
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+                .contentShape(shape)
+                .onTapGesture(perform: onOpen)
+                .focusable()
+                .onKeyPress(.return) {
+                    onOpen()
+                    return .handled
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Preview \(item.displayType.rawValue) clip")
+            HStack(spacing: 4) {
+                Text(timestamp)
+                    .font(.system(size: 12))
+                    .foregroundColor(MainWindowPalette.secondaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Menu {
+                    actions
+                } label: {
+                    AirclipIcon(.moreHorizontal, size: 20)
+                        .foregroundColor(MainWindowPalette.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(MainWindowPalette.secondaryText)
+                .frame(width: 24, height: 24)
+                .accessibilityLabel("More actions")
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .opacity(hovered ? 0.9 : 1)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+        .contextMenu { actions }
+        .task(id: item.id) {
+            guard item.clipType == .url else { return }
+            linkPreview = await LinkPreviewLoader.preview(for: item.text)
+        }
+        .task(id: fileURL) {
+            videoPlaybackFailed = false
+            guard item.clipType == .file,
+                  item.fileMetadata?.thumbnailBase64 == nil,
+                  let fileURL else { return }
+            let request = QLThumbnailGenerator.Request(
+                fileAt: fileURL,
+                size: CGSize(width: 512, height: 512),
+                scale: 1,
+                representationTypes: .thumbnail
+            )
+            generatedFilePreview = await withCheckedContinuation { continuation in
+                QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
+                    guard let image = representation?.cgImage else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if item.clipType == .file {
+            Button(fileActionLabel, action: onFileAction)
+            if fileURL != nil { Button("Copy", action: onCopy) }
+        } else {
+            Button("Copy", action: onCopy)
+        }
+        Button(item.isSaved ? "Remove from Saved" : "Save", action: onSave)
+        Divider()
+        Button("Delete", role: .destructive, action: onDelete)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch item.clipType {
+        case .text, .email:
+            Text(item.text)
+                .font(.system(size: 15))
+                .lineSpacing(4)
+                .foregroundStyle(MainWindowPalette.primaryText)
+                .lineLimit(10)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .background(tintedGlass(paletteColor))
+        case .url:
+            linkContent
+        case .image:
+            if let image = GalleryImageCache.image(for: item) {
+                media(image: image, ratio: imageRatio(image))
+            } else {
+                filePlaceholder(icon: "FileIconDocument", tint: MainWindowLayout.imageBadgeForeground)
+            }
+        case .file:
+            fileContent
+        case .color:
+            colorContent
+        }
+    }
+
+    @ViewBuilder
+    private var linkContent: some View {
+        let title = linkPreview?.title ?? URL(string: item.text)?.host ?? item.text
+        let url = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let image = linkPreview?.image {
+            VStack(alignment: .leading, spacing: 0) {
+                media(image: image, ratio: 194 / 143)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(MainWindowPalette.primaryText)
+                    .lineLimit(1)
+                    .padding(.top, 8)
+                linkLabel(url, lines: 1)
+            }
+            .padding(.horizontal, 0)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(MainWindowPalette.primaryText)
+                    .lineLimit(4)
+                linkLabel(url, lines: 3)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background(tintedGlass(paletteColor))
+        }
+    }
+
+    private func linkLabel(_ text: String, lines: Int) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(Color.textLink)
+            .underline()
+            .lineLimit(lines)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var fileContent: some View {
+        if let metadata = item.fileMetadata {
+            let isVideo = metadata.iconAssetName == "FileIconVideo"
+            let autoPlay = isVideo && fileURL != nil && !videoPlaybackFailed &&
+                (metadata.durationMs.map { $0 < 10_000 } == true || metadata.size <= 3 * 1024 * 1024)
+            let preview = generatedFilePreview ?? metadata.thumbnailImage
+            let ratio = mediaRatio(metadata: metadata, image: preview, isVideo: isVideo)
+            if autoPlay, let fileURL {
+                GeometryReader { geometry in
+                    GalleryLoopingVideo(url: fileURL, onError: { videoPlaybackFailed = true })
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                }
+                .aspectRatio(ratio ?? 16 / 9, contentMode: .fit)
+                .clipShape(shape)
+                .glassEffect(.regular, in: shape)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.borderSubtle, lineWidth: 1))
+            } else if let preview {
+                media(image: preview, ratio: ratio ?? imageRatio(preview))
+                    .overlay {
+                        if isVideo {
+                            shape.fill(Color.black.opacity(fileURL == nil ? 0.28 : 0.12))
+                            Button(action: fileURL == nil ? onFileAction : onOpen) {
+                                AirclipIcon(fileURL == nil ? .fileDownload : .filePlay, size: 24)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.black.opacity(0.42), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+            } else {
+                filePlaceholder(icon: metadata.iconAssetName, tint: metadata.iconAccentColor)
+                    .overlay {
+                        if isVideo && fileURL == nil {
+                            Button(action: onFileAction) {
+                                AirclipIcon(.fileDownload, size: 24)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.black.opacity(0.42), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+            }
+        } else {
+            filePlaceholder(icon: "FileIconDocument", tint: MainWindowLayout.fileIconFallbackColor)
+        }
+    }
+
+    private var colorContent: some View {
+        let code = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = code.hasPrefix("#") ? code : "#\(code)"
+        let parsed = Color.parseHex(hex) ?? Color.parseHex(code) ?? paletteColor
+        let nsColor = NSColor(parsed).usingColorSpace(.deviceRGB)
+        let brightness = nsColor.map { color in
+            func linear(_ value: CGFloat) -> CGFloat {
+                value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.redComponent)
+                + 0.7152 * linear(color.greenComponent)
+                + 0.0722 * linear(color.blueComponent)
+        } ?? 1
+        return GeometryReader { geometry in
+            Text(code)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(brightness > 0.179 ? Color.black : Color.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(12)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .background {
+                    shape.fill(parsed)
+                        .glassEffect(.regular, in: shape)
+                        .clipShape(shape)
+                }
+                .clipShape(shape)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func tintedGlass(_ tint: Color) -> some View {
+        shape.fill(tint.opacity(colorScheme == .dark ? 0.64 : 0.60))
+            .glassEffect(.regular.tint(tint.opacity(0.14)), in: shape)
+            .clipShape(shape)
+    }
+
+    private func filePlaceholder(icon: String, tint: Color) -> some View {
+        Image(icon)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: 48, height: 48)
+            .frame(maxWidth: .infinity)
+            .aspectRatio(1, contentMode: .fit)
+            .background(tintedGlass(tint.opacity(0.10)))
+    }
+
+    private func media(image: NSImage, ratio: CGFloat) -> some View {
+        GeometryReader { geometry in
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
+        }
+        .aspectRatio(ratio, contentMode: .fit)
+        .clipShape(shape)
+        .glassEffect(.regular, in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.borderSubtle, lineWidth: 1))
+    }
+
+    private func imageRatio(_ image: NSImage) -> CGFloat {
+        image.size.width / max(image.size.height, 1)
+    }
+
+    private func mediaRatio(metadata: FileClipMetadata, image: NSImage?, isVideo: Bool) -> CGFloat? {
+        if let width = metadata.width, let height = metadata.height, height > 0 {
+            return CGFloat(width) / CGFloat(height)
+        }
+        if let image { return imageRatio(image) }
+        return isVideo ? 16 / 9 : nil
+    }
+}
+
+private struct GalleryLoopingVideo: NSViewRepresentable {
+    let url: URL
+    let onError: () -> Void
+
+    func makeNSView(context: Context) -> LoopingView { LoopingView(url: url, onError: onError) }
+    func updateNSView(_ view: LoopingView, context: Context) { view.setURL(url, onError: onError) }
+    static func dismantleNSView(_ view: LoopingView, coordinator: ()) { view.stop() }
+
+    final class LoopingView: NSView {
+        private let player = AVQueuePlayer()
+        private let playerLayer = AVPlayerLayer()
+        private var looper: AVPlayerLooper?
+        private var activeURL: URL?
+        private var scoped = false
+        private var itemObservation: NSKeyValueObservation?
+        private var playerObservation: NSKeyValueObservation?
+        private var onError: () -> Void
+
+        init(url: URL, onError: @escaping () -> Void) {
+            self.onError = onError
+            super.init(frame: .zero)
+            wantsLayer = true
+            playerLayer.player = player
+            playerLayer.videoGravity = .resizeAspectFill
+            layer = playerLayer
+            playerObservation = player.observe(\.currentItem, options: [.new]) { [weak self] player, _ in
+                self?.itemObservation = player.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
+                    guard item.status == .failed else { return }
+                    DispatchQueue.main.async { self?.onError() }
+                }
+            }
+            setURL(url, onError: onError)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            playerLayer.frame = bounds
+        }
+
+        func setURL(_ url: URL, onError: @escaping () -> Void) {
+            self.onError = onError
+            let normalized = url.standardizedFileURL
+            guard activeURL != normalized else { return }
+            stop()
+            scoped = normalized.startAccessingSecurityScopedResource()
+            activeURL = normalized
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: normalized))
+            player.isMuted = true
+            player.play()
+        }
+
+        func stop() {
+            player.pause()
+            itemObservation = nil
+            looper = nil
+            player.removeAllItems()
+            if scoped { activeURL?.stopAccessingSecurityScopedResource() }
+            activeURL = nil
+            scoped = false
+        }
+    }
 }
 
 private struct MiddleEllipsizedTitle: View {
@@ -3107,10 +3784,11 @@ private struct DeviceEmptyActionButtonStyle: ButtonStyle {
 
 private struct GlassAddButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var isTinted = true
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .glassEffect(.regular.tint(MainWindowPalette.actionGlassTint), in: Circle())
+            .glassEffect(isTinted ? .regular.tint(MainWindowPalette.actionGlassTint) : .regular, in: Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 1.10 : 1)
             .animation(
                 reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
@@ -4378,6 +5056,7 @@ private struct MonitorArtwork: View {
 
 private struct SettingsPanel: View {
     @AppStorage("menuBarActivityAlertsEnabled") private var menuBarActivityAlertsEnabled = true
+    @AppStorage("clipLayoutStyle") private var clipLayoutStyle = "gallery"
     @ObservedObject private var identity = AirclipIdentity.shared
     @ObservedObject private var appearanceStore = AppAppearanceStore.shared
     @ObservedObject private var syncModeStore = SyncModeStore.shared
@@ -4406,10 +5085,20 @@ private struct SettingsPanel: View {
                 settingsSection("Appearance") {
                     settingsGroup {
                         settingsRow(
+                            icon: .sidebarLeft,
+                            iconTint: MainWindowPalette.secondaryText,
+                            iconFill: MainWindowPalette.hoverFill,
+                            title: "Layout style"
+                        ) {
+                            layoutStyleChooser
+                                .frame(width: 180)
+                        }
+                        settingsDivider
+                        settingsRow(
                             icon: .sun,
                             iconTint: MainWindowPalette.secondaryText,
                             iconFill: MainWindowPalette.hoverFill,
-                            title: "Theme"
+                            title: "Appearance"
                         ) {
                             appearanceChooser
                                 .frame(width: 180)
@@ -4835,6 +5524,36 @@ private struct SettingsPanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Theme")
         .accessibilityValue(appearanceStore.setting.label)
+    }
+
+    private var layoutStyleChooser: some View {
+        Menu {
+            Button {
+                clipLayoutStyle = "gallery"
+            } label: {
+                if clipLayoutStyle == "gallery" {
+                    Label("Gallery", systemImage: "checkmark")
+                } else {
+                    Text("Gallery")
+                }
+            }
+            Button {
+                clipLayoutStyle = "list"
+            } label: {
+                if clipLayoutStyle == "list" {
+                    Label("List", systemImage: "checkmark")
+                } else {
+                    Text("List")
+                }
+            }
+        } label: {
+            settingsMenuLabel(clipLayoutStyle == "list" ? "List" : "Gallery")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Layout style")
+        .accessibilityValue(clipLayoutStyle == "list" ? "List" : "Gallery")
     }
 
     private var downloadLocationMenuRow: some View {
