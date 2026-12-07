@@ -74,7 +74,7 @@ fun SettingsScreen(viewModel: MainViewModel, uiState: SettingsTabUiState) {
     var showResetDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerHeight = statusBarTop + 4.dp + 56.dp
+    val headerHeight = statusBarTop + 64.dp
 
     val appearanceOptions = listOf("System (Default)", "Light", "Dark")
     val historyOptions = listOf(
@@ -349,9 +349,9 @@ private fun SettingsHeader(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.bgBase)
-            .padding(top = statusBarTop + 4.dp)
-            .height(56.dp),
+            .airclipHeaderFade(c.bgBase)
+            .padding(top = statusBarTop)
+            .padding(top = 12.dp, bottom = 20.dp),
     ) {
         Text(
             "Settings",

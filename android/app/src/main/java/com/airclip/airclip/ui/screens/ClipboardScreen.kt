@@ -195,6 +195,7 @@ fun ClipboardScreen(
     val c = LocalAirclipColors.current
     val alertHostState = LocalAirclipAlertHostState.current
     val context = LocalContext.current
+    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf<SearchFilterType?>(null) }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -270,25 +271,14 @@ fun ClipboardScreen(
             containerColor = c.bgBase,
             contentWindowInsets = WindowInsets(0.dp),
         ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            HomePageHeader(
-                syncMode = uiState.syncMode,
-                onSearchOpen = {
-                    searchQuery = ""
-                    selectedFilter = null
-                    filtersVisible = true
-                    searchExpanded = true
-                },
-                onCaptureClipboard = { viewModel.onCaptureClipboard() },
-            )
-
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxSize()
                     .nestedScroll(pullToRefreshState.nestedScrollConnection),
             ) {
                 AnimatedContent(
@@ -306,11 +296,12 @@ fun ClipboardScreen(
                                 onOpen = { previewRecord = it },
                                 modifier = Modifier.fillMaxSize(),
                                 state = galleryState,
+                                topPadding = headerHeight + 8.dp,
                             )
                         } else LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             state = listState,
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(top = headerHeight, bottom = 24.dp),
                         ) {
                             val openRecord: (ClipItemRecord) -> Unit = { previewRecord = it }
                             val animateRemoteInsertion = uiState.remoteInsertionId != null &&
@@ -351,16 +342,28 @@ fun ClipboardScreen(
                                     selectedFilter = null
                                 }
                             } else null,
+                            modifier = Modifier.padding(top = headerHeight),
                         )
                     }
                 }
                 if (pullToRefreshState.progress > 0f || pullToRefreshState.isRefreshing) {
                     AirclipPullToRefreshIndicator(
                         state = pullToRefreshState,
-                        modifier = Modifier.align(Alignment.TopCenter),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight),
                     )
                 }
             }
+            HomePageHeader(
+                syncMode = uiState.syncMode,
+                onSearchOpen = {
+                    searchQuery = ""
+                    selectedFilter = null
+                    filtersVisible = true
+                    searchExpanded = true
+                },
+                onCaptureClipboard = { viewModel.onCaptureClipboard() },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
         }
         }
 
@@ -485,13 +488,14 @@ private fun HomePageHeader(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.bgBase)
-            .padding(top = statusBarTop + 4.dp),
+            .airclipHeaderFade(c.bgBase)
+            .padding(top = statusBarTop),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp),
+                .padding(top = 12.dp, bottom = 20.dp)
+                .height(40.dp),
         ) {
             Text(
                 "Airclip",
@@ -502,7 +506,8 @@ private fun HomePageHeader(
                 color = c.textPrimary,
                 letterSpacing = (-0.6).sp,
                 modifier = Modifier
-                    .offset(x = 20.dp, y = 12.dp)
+                    .align(Alignment.TopStart)
+                    .offset(x = 20.dp)
                     .height(32.dp)
                     .semantics { heading() },
             )
@@ -512,7 +517,7 @@ private fun HomePageHeader(
                     onClick = onCaptureClipboard,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 8.dp, end = 64.dp),
+                    .padding(end = 64.dp),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_settings_database_sync),
@@ -526,7 +531,7 @@ private fun HomePageHeader(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 16.dp)
+                    .padding(end = 16.dp)
                     .size(40.dp),
             ) {
                 HomeSearchPrompt(onOpen = onSearchOpen)
@@ -579,6 +584,7 @@ private fun GalleryClipGrid(
     onOpen: (ClipItemRecord) -> Unit,
     modifier: Modifier = Modifier,
     state: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
+    topPadding: Dp = 8.dp,
 ) {
     // The reference is 194 dp wide on a 414 dp screen. Two columns shrink on
     // narrower phones; wider screens gain columns instead of oversized cards.
@@ -588,7 +594,7 @@ private fun GalleryClipGrid(
             columns = StaggeredGridCells.Fixed(columns),
             state = state,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 8.dp, top = topPadding, end = 8.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalItemSpacing = 16.dp,
         ) {

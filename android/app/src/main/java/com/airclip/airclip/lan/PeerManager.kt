@@ -29,7 +29,7 @@ internal fun isTrustedPeer(
     pairedDeviceIds: Set<String>,
 ): Boolean = theirAirclipId == ourAirclipId && deviceId in pairedDeviceIds
 
-// Pin reconnect encryption keys to pairing records; this is not proof of possession.
+// Pin reconnect encryption keys to pairing records. Handshake proofs establish possession.
 internal fun matchesPairedKey(expected: String?, presented: String): Boolean =
     !expected.isNullOrEmpty() && expected == presented
 
@@ -48,7 +48,8 @@ data class Peer(
     private val sendFn: (String) -> Unit,
     private val closeFn: () -> Unit
 ) {
-    fun send(json: String) = sendFn(json)
+    // Keep sequence assignment and WebSocket enqueueing in the same order across callers.
+    @Synchronized fun send(json: String) = sendFn(json)
     fun sendRemovalNotice(targetDeviceId: String) =
         send(PeerManager.gson.toJson(DeviceRemovalNotice.payload(targetDeviceId)))
     fun close() = closeFn()

@@ -104,7 +104,7 @@ fun DevicesScreen(
     val c = LocalAirclipColors.current
     val context = LocalContext.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerHeight = statusBarTop + 80.dp
+    val headerHeight = statusBarTop + 72.dp
     val codeScreenOffset = with(LocalDensity.current) { 16.dp.roundToPx() }
     val easeOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
     var wifiNetwork by remember { mutableStateOf(WifiNetworkName.current(context)) }
@@ -417,9 +417,9 @@ private fun DevicesPageHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.bgBase)
-            .padding(top = statusBarTop + 4.dp)
-            .height(56.dp)
+            .airclipHeaderFade(c.bgBase)
+            .padding(top = statusBarTop)
+            .padding(top = 12.dp, bottom = 20.dp)
             .padding(start = 20.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

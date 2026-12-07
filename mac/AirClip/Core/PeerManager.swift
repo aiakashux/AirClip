@@ -15,7 +15,7 @@ func isTrustedPeer(
 ///
 /// Trust model: a peer is trusted if its airclip_id matches ours and its device_id
 /// is still in the local paired-device registry.
-/// Reconnect keys must match the pairing record. This pin does not prove private-key possession.
+/// Reconnect keys must match the pairing record and pass the v2 private-key proof.
 @MainActor
 final class PeerManager: ObservableObject {
     static let shared = PeerManager()
@@ -68,7 +68,7 @@ final class PeerManager: ObservableObject {
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         let conn = NWConnection(to: endpoint, using: params)
-        let peer = PeerConnection(connection: conn, isIncoming: false)
+        let peer = PeerConnection(connection: conn, isIncoming: false, expectedPeerId: peerHint)
         pending[peer.id] = peer
         pendingHints[peer.id] = peerHint
         if viaHotspotFallback {

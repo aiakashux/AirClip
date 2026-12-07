@@ -270,7 +270,7 @@ fun MainScreen(viewModel: MainViewModel, uiState: MainViewModel.UiState) {
         if ((currentTab == Tab.HOME || currentTab == Tab.SAVED) && !searchActive && !showingCamera) {
             AirclipAddControls(
                 expanded = addExpanded,
-                bottomOffset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 88.dp,
+                bottomOffset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 80.dp,
                 onExpandedChange = { addExpanded = it },
                 onWriteText = { addExpanded = false; composingText = true },
                 onAttachFile = { addExpanded = false; documents.launch(arrayOf("*/*")) },

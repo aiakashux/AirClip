@@ -18,6 +18,77 @@ enum CryptoError: Error, LocalizedError {
     }
 }
 
+/// The transcript uses UTF-8 byte lengths so untrusted IDs cannot create field ambiguity.
+enum PeerAuthProtocol {
+    static let version = "2"
+
+    static func challenge() -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        return Data(bytes).base64EncodedString()
+    }
+
+    static func validChallenge(_ value: String) -> Bool {
+        Data(base64Encoded: value)?.count == 32
+    }
+
+    static func transcript(
+        role: String, clientId: String, serverId: String, airclipId: String,
+        clientChallenge: String, serverChallenge: String
+    ) -> String {
+        ["airclip-auth-v2", role, clientId, serverId, airclipId,
+         clientChallenge, serverChallenge].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
+@MainActor
+final class SecurePeerChannel {
+    private let sessionId: String
+    private let peerPublicKey: String
+    private var sent: Int64 = 0
+    private var received: Int64 = 0
+
+    init(sessionId: String, peerPublicKey: String) {
+        self.sessionId = sessionId
+        self.peerPublicKey = peerPublicKey
+    }
+
+    func encode(_ payload: Data) throws -> Data {
+        guard sent < Int64.max, let body = String(data: payload, encoding: .utf8) else {
+            throw CryptoError.encryptionFailed
+        }
+        let next = sent + 1
+        let inner = try JSONSerialization.data(withJSONObject: [
+            "sid": sessionId, "seq": String(next), "body": body,
+        ])
+        let box = try CryptoManager.shared.authenticatedSeal(inner, peerPublicKeyBase64: peerPublicKey)
+        let outer = try JSONSerialization.data(withJSONObject: [
+            "type": "secure", "box": box.base64EncodedString(),
+        ])
+        sent = next
+        return outer
+    }
+
+    func decode(_ outer: [String: Any]) throws -> Data {
+        guard outer["type"] as? String == "secure",
+              let box = outer["box"] as? String,
+              let frame = Data(base64Encoded: box), received < Int64.max else {
+            throw CryptoError.decryptionFailed
+        }
+        let plaintext = try CryptoManager.shared.authenticatedOpen(
+            frame, peerPublicKeyBase64: peerPublicKey
+        )
+        guard let inner = try JSONSerialization.jsonObject(with: plaintext) as? [String: String],
+              inner["sid"] == sessionId,
+              inner["seq"] == String(received + 1),
+              let body = inner["body"], let data = body.data(using: .utf8) else {
+            throw CryptoError.decryptionFailed
+        }
+        received += 1
+        return data
+    }
+}
+
 /// NaCl sealed-box crypto (crypto_box_seal / crypto_box_seal_open via libsodium).
 ///
 /// Compatible with Android's SealedBox.kt and the backend E2E test.
@@ -53,6 +124,25 @@ final class CryptoManager {
 
     var publicKeyBase64: String {
         get throws { Data(try keyPair.publicKey).base64EncodedString() }
+    }
+
+    /// Authenticated crypto_box: nonce[24] + ciphertext[plaintext + MAC].
+    func authenticatedSeal(_ plaintext: Data, peerPublicKeyBase64: String) throws -> Data {
+        guard let peer = Data(base64Encoded: peerPublicKeyBase64), peer.count == 32,
+              let frame: Bytes = sodium.box.seal(
+                message: Bytes(plaintext), recipientPublicKey: Bytes(peer),
+                senderSecretKey: try keyPair.secretKey
+              ) else { throw CryptoError.encryptionFailed }
+        return Data(frame)
+    }
+
+    func authenticatedOpen(_ frame: Data, peerPublicKeyBase64: String) throws -> Data {
+        guard let peer = Data(base64Encoded: peerPublicKeyBase64), peer.count == 32,
+              let plaintext = sodium.box.open(
+                nonceAndAuthenticatedCipherText: Bytes(frame),
+                senderPublicKey: Bytes(peer), recipientSecretKey: try keyPair.secretKey
+              ) else { throw CryptoError.decryptionFailed }
+        return Data(plaintext)
     }
 
     func clearKeys() {

@@ -66,8 +66,8 @@ private struct HistoryTransferSnapshot: Sendable {
 /// A single WebSocket connection to a LAN peer.
 ///
 /// Lifecycle:
-///   Outgoing (client): ready → sendAuth → receive auth_ok → register
-///   Incoming (server): ready → receive auth|pair_request|pair_probe → handle → register or close
+///   Outgoing (client): auth proof → server proof → auth_finish → register
+///   Incoming (server): auth proof → server proof → verify auth_finish → register
 @MainActor
 final class PeerConnection {
 
@@ -78,6 +78,20 @@ final class PeerConnection {
     private(set) var platform: String?
     private(set) var wifiNetwork: String?
     let isIncoming: Bool
+    private let expectedPeerId: String?
+
+    private struct PendingAuth {
+        let peerId: String
+        let publicKey: String
+        let deviceName: String?
+        let platform: String?
+        let wifiNetwork: String?
+        let clientChallenge: String
+        let serverChallenge: String
+    }
+    private var pendingAuth: PendingAuth?
+    private var clientChallenge: String?
+    private var secureChannel: SecurePeerChannel?
 
     private let connection: NWConnection
     private var isClosed = false
@@ -85,9 +99,10 @@ final class PeerConnection {
     private var lastHistoryPushAt: TimeInterval?
     private(set) var lastHeartbeatAckAt = ProcessInfo.processInfo.systemUptime
 
-    init(connection: NWConnection, isIncoming: Bool) {
+    init(connection: NWConnection, isIncoming: Bool, expectedPeerId: String? = nil) {
         self.connection = connection
         self.isIncoming = isIncoming
+        self.expectedPeerId = expectedPeerId
         connection.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in self?.handleStateChange(state) }
         }
@@ -121,10 +136,10 @@ final class PeerConnection {
                 Task { @MainActor in self.close() }
                 return
             }
-            if let data, !data.isEmpty {
-                Task { @MainActor in self.handleMessage(data) }
+            Task { @MainActor in
+                if let data, !data.isEmpty { self.handleMessage(data) }
+                self.receiveNext()
             }
-            Task { @MainActor in self.receiveNext() }
         }
     }
 
@@ -132,24 +147,32 @@ final class PeerConnection {
 
     private func handleMessage(_ data: Data) {
         guard !isClosed else { return }
-        guard data.count <= HistoryPushPolicy.maxWireMessageBytes else { return }
+        guard data.count <= HistoryPushPolicy.maxWireMessageBytes else { close(); return }
         guard
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = json["type"] as? String
-        else { return }
-
-        if deviceId == nil {
+        else { if secureChannel != nil { close() }; return }
+        if let secureChannel {
+            guard type == "secure",
+                  let plaintext = try? secureChannel.decode(json),
+                  let inner = try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any],
+                  let innerType = inner["type"] as? String else { close(); return }
+            handleAuthenticatedMessage(inner, type: innerType)
+        } else {
             // Unauthenticated — only pairing/auth messages allowed
             switch type {
             case "auth":         handleAuth(json)
             case "auth_ok":      handleAuthOk(json)
+            case "auth_finish":  handleAuthFinish(json)
             case "pair_request": handlePairRequest(json)
             case "pair_probe":   handlePairProbe(json)
             default:             close()
             }
-        } else {
-            // Authenticated
-            switch type {
+        }
+    }
+
+    private func handleAuthenticatedMessage(_ json: [String: Any], type: String) {
+        switch type {
             case "clip", "file_clip": handleClip(json)
             case "history_clip", "history_file_clip": handleHistoryClip(json)
             case "history_delete": handleHistoryDelete(json)
@@ -161,62 +184,70 @@ final class PeerConnection {
             case "heartbeat_ack": handleHeartbeatAck(json)
             case DeviceRemovalNotice.type:
                 handleDeviceRemoved(json)
-            default:              break
-            }
+        default: close()
         }
     }
 
     // MARK: - Auth handshake (server side)
 
     private func handleAuth(_ json: [String: Any]) {
-        guard isIncoming else { return }
+        guard isIncoming, pendingAuth == nil else { close(); return }
         guard
+            json["protocol"] as? String == PeerAuthProtocol.version,
             let peerId     = json["device_id"]  as? String,
             let peerAirclipId = json["airclip_id"]    as? String,
-            let peerPubKey = json["public_key"] as? String
+            let peerPubKey = json["public_key"] as? String,
+            let challenge = json["challenge"] as? String,
+            PeerAuthProtocol.validChallenge(challenge),
+            let proof = json["proof"] as? String,
+            let proofData = Data(base64Encoded: proof),
+            let myId = AirclipIdentity.shared.deviceId,
+            let myAirclipId = AirclipIdentity.shared.airClipId,
+            let myPk = try? CryptoManager.shared.publicKeyBase64
         else { close(); return }
 
         guard PeerManager.shared.isTrusted(airClipId: peerAirclipId, deviceId: peerId),
               !peerPubKey.isEmpty,
-              AirclipIdentity.shared.pairedDevices[peerId]?.publicKey == peerPubKey else {
-            close()
-            return
-        }
+              AirclipIdentity.shared.pairedDevices[peerId]?.publicKey == peerPubKey,
+              let opened = try? CryptoManager.shared.authenticatedOpen(
+                proofData, peerPublicKeyBase64: peerPubKey
+              ),
+              opened == Data(PeerAuthProtocol.transcript(
+                role: "client", clientId: peerId, serverId: myId,
+                airclipId: myAirclipId, clientChallenge: challenge, serverChallenge: ""
+              ).utf8),
+              let serverChallenge = PeerAuthProtocol.challenge() else { close(); return }
 
-        deviceId  = peerId
-        publicKey = peerPubKey
-        deviceName = json["device_name"] as? String
-        platform = json["platform"] as? String
-        wifiNetwork = json["ssid"] as? String
-        let existingDevice = AirclipIdentity.shared.pairedDevices[peerId]
-        AirclipIdentity.shared.addOrUpdateDevice(
-            PairedDevice(
-                deviceId: peerId,
-                deviceName: deviceName?.isEmpty == false ? deviceName! : (existingDevice?.deviceName ?? peerId),
-                publicKey: peerPubKey,
-                platform: platform?.isEmpty == false ? platform! : (existingDevice?.platform ?? ""),
-                wifiNetwork: wifiNetwork ?? existingDevice?.wifiNetwork
-            )
+        let paired = AirclipIdentity.shared.pairedDevices[peerId]
+        pendingAuth = PendingAuth(
+            peerId: peerId, publicKey: peerPubKey,
+            deviceName: paired?.deviceName,
+            platform: paired?.platform,
+            wifiNetwork: paired?.wifiNetwork,
+            clientChallenge: challenge, serverChallenge: serverChallenge
         )
-
-        guard
-            let myId = AirclipIdentity.shared.deviceId,
-            let myPk = try? CryptoManager.shared.publicKeyBase64
-        else { close(); return }
+        scheduleHandshakeTimeout()
+        let serverTranscript = PeerAuthProtocol.transcript(
+            role: "server", clientId: peerId, serverId: myId,
+            airclipId: myAirclipId, clientChallenge: challenge,
+            serverChallenge: serverChallenge
+        )
+        guard let serverProof = try? CryptoManager.shared.authenticatedSeal(
+            Data(serverTranscript.utf8), peerPublicKeyBase64: peerPubKey
+        ) else { close(); return }
 
         var reply: [String: Any] = [
             "type": "auth_ok",
+            "protocol": PeerAuthProtocol.version,
             "device_id": myId,
             "public_key": myPk,
             "device_name": AirclipIdentity.shared.deviceName,
             "platform": "mac",
+            "challenge": serverChallenge,
+            "proof": serverProof.base64EncodedString(),
         ]
         if let ssid = currentSSID() { reply["ssid"] = ssid }
         sendJSON(reply)
-        guard PeerManager.shared.registerPeer(self) else { return }
-        AirclipIdentity.shared.touchDevice(peerId, wifiNetwork: json["ssid"] as? String)
-        pushHistoryMutationsToPeer()
-        pushHistoryToPeer(publicKey: peerPubKey)
     }
 
     // MARK: - Auth handshake (client side)
@@ -224,16 +255,89 @@ final class PeerConnection {
     private func handleAuthOk(_ json: [String: Any]) {
         guard !isIncoming else { return }
         guard
+            json["protocol"] as? String == PeerAuthProtocol.version,
             let peerId = json["device_id"]  as? String,
+            peerId == expectedPeerId,
             let peerPk = json["public_key"] as? String,
             !peerPk.isEmpty,
-            AirclipIdentity.shared.pairedDevices[peerId]?.publicKey == peerPk
+            AirclipIdentity.shared.pairedDevices[peerId]?.publicKey == peerPk,
+            let challenge = clientChallenge,
+            let serverChallenge = json["challenge"] as? String,
+            PeerAuthProtocol.validChallenge(serverChallenge),
+            let proof = json["proof"] as? String,
+            let proofData = Data(base64Encoded: proof),
+            let myId = AirclipIdentity.shared.deviceId,
+            let myAirclipId = AirclipIdentity.shared.airClipId,
+            let opened = try? CryptoManager.shared.authenticatedOpen(
+                proofData, peerPublicKeyBase64: peerPk
+            ),
+            opened == Data(PeerAuthProtocol.transcript(
+                role: "server", clientId: myId, serverId: peerId,
+                airclipId: myAirclipId, clientChallenge: challenge,
+                serverChallenge: serverChallenge
+            ).utf8)
         else { close(); return }
+
+        let finish = PeerAuthProtocol.transcript(
+            role: "finish", clientId: myId, serverId: peerId,
+            airclipId: myAirclipId, clientChallenge: challenge,
+            serverChallenge: serverChallenge
+        )
+        guard let finishProof = try? CryptoManager.shared.authenticatedSeal(
+            Data(finish.utf8), peerPublicKeyBase64: peerPk
+        ) else { close(); return }
+        sendJSON(["type": "auth_finish", "protocol": PeerAuthProtocol.version,
+                  "proof": finishProof.base64EncodedString()])
+        clientChallenge = nil
+        secureChannel = SecurePeerChannel(
+            sessionId: "\(challenge):\(serverChallenge)", peerPublicKey: peerPk
+        )
+        let paired = AirclipIdentity.shared.pairedDevices[peerId]
+        completeAuthentication(peerId: peerId, peerPk: peerPk,
+            name: paired?.deviceName, peerPlatform: paired?.platform,
+            ssid: paired?.wifiNetwork)
+    }
+
+    private func handleAuthFinish(_ json: [String: Any]) {
+        guard isIncoming, json["protocol"] as? String == PeerAuthProtocol.version,
+              let pending = pendingAuth,
+              let myId = AirclipIdentity.shared.deviceId,
+              let myAirclipId = AirclipIdentity.shared.airClipId,
+              let proof = json["proof"] as? String,
+              let frame = Data(base64Encoded: proof),
+              AirclipIdentity.shared.pairedDevices[pending.peerId]?.publicKey == pending.publicKey,
+              let opened = try? CryptoManager.shared.authenticatedOpen(
+                frame, peerPublicKeyBase64: pending.publicKey
+              ),
+              opened == Data(PeerAuthProtocol.transcript(
+                role: "finish", clientId: pending.peerId, serverId: myId,
+                airclipId: myAirclipId, clientChallenge: pending.clientChallenge,
+                serverChallenge: pending.serverChallenge
+              ).utf8) else { close(); return }
+        pendingAuth = nil
+        secureChannel = SecurePeerChannel(
+            sessionId: "\(pending.clientChallenge):\(pending.serverChallenge)",
+            peerPublicKey: pending.publicKey
+        )
+        completeAuthentication(
+            peerId: pending.peerId, peerPk: pending.publicKey,
+            name: pending.deviceName, peerPlatform: pending.platform,
+            ssid: pending.wifiNetwork
+        )
+    }
+
+    private func completeAuthentication(
+        peerId: String, peerPk: String, name: String?, peerPlatform: String?, ssid: String?
+    ) {
+        guard AirclipIdentity.shared.pairedDevices[peerId]?.publicKey == peerPk else {
+            close()
+            return
+        }
         deviceId  = peerId
         publicKey = peerPk
-        deviceName = json["device_name"] as? String
-        platform = json["platform"] as? String
-        wifiNetwork = json["ssid"] as? String
+        deviceName = name
+        platform = peerPlatform
+        wifiNetwork = ssid
         let existingDevice = AirclipIdentity.shared.pairedDevices[peerId]
         AirclipIdentity.shared.addOrUpdateDevice(
             PairedDevice(
@@ -245,7 +349,7 @@ final class PeerConnection {
             )
         )
         guard PeerManager.shared.registerPeer(self) else { return }
-        AirclipIdentity.shared.touchDevice(peerId, wifiNetwork: json["ssid"] as? String)
+        AirclipIdentity.shared.touchDevice(peerId, wifiNetwork: ssid)
         pushHistoryMutationsToPeer()
         pushHistoryToPeer(publicKey: peerPk)
     }
@@ -512,20 +616,44 @@ final class PeerConnection {
 
     private func sendAuth() {
         guard
+            let peerHint = expectedPeerId,
+            let peerPk = AirclipIdentity.shared.pairedDevices[peerHint]?.publicKey,
             let myId     = AirclipIdentity.shared.deviceId,
             let myAirclipId = AirclipIdentity.shared.airClipId,
-            let myPk     = try? CryptoManager.shared.publicKeyBase64
-        else { return }
+            let myPk     = try? CryptoManager.shared.publicKeyBase64,
+            let challenge = PeerAuthProtocol.challenge()
+        else { close(); return }
+
+        let transcript = PeerAuthProtocol.transcript(
+            role: "client", clientId: myId, serverId: peerHint,
+            airclipId: myAirclipId, clientChallenge: challenge, serverChallenge: ""
+        )
+        guard let proof = try? CryptoManager.shared.authenticatedSeal(
+            Data(transcript.utf8), peerPublicKeyBase64: peerPk
+        ) else { close(); return }
+        clientChallenge = challenge
+        scheduleHandshakeTimeout()
 
         let payload: [String: Any] = [
             "type": "auth",
+            "protocol": PeerAuthProtocol.version,
             "device_id": myId,
             "airclip_id": myAirclipId,
             "public_key": myPk,
             "device_name": AirclipIdentity.shared.deviceName,
             "platform": "mac",
+            "challenge": challenge,
+            "proof": proof.base64EncodedString(),
         ]
         sendJSON(payload)
+    }
+
+    private func scheduleHandshakeTimeout() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard let self, !self.isClosed, self.secureChannel == nil else { return }
+            self.close()
+        }
     }
 
     private func currentSSID() -> String? {
@@ -581,7 +709,14 @@ final class PeerConnection {
     }
 
     private func sendJSON(_ payload: [String: Any], closeAfterSending: Bool = false) {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        guard let plain = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let data: Data
+        if let secureChannel {
+            guard let wrapped = try? secureChannel.encode(plain) else { close(); return }
+            data = wrapped
+        } else {
+            data = plain
+        }
         let meta    = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "airclip-msg", metadata: [meta])
         connection.send(
@@ -598,10 +733,14 @@ final class PeerConnection {
 
     /// Wait for Network.framework to consume each frame before preparing the next one.
     private func sendHistoryFrame(_ data: Data) async -> Bool {
-        await withCheckedContinuation { continuation in
+        guard let secureChannel, let frame = try? secureChannel.encode(data) else {
+            close()
+            return false
+        }
+        return await withCheckedContinuation { continuation in
             let meta = NWProtocolWebSocket.Metadata(opcode: .text)
             let context = NWConnection.ContentContext(identifier: "airclip-history", metadata: [meta])
-            connection.send(content: data, contentContext: context, isComplete: true,
+            connection.send(content: frame, contentContext: context, isComplete: true,
                             completion: .contentProcessed { [weak self] error in
                 if error != nil { Task { @MainActor [weak self] in self?.close() } }
                 continuation.resume(returning: error == nil)

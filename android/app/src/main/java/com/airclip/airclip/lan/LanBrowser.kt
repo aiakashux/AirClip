@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.util.Log
 import com.airclip.airclip.AirclipIdentity
 import com.airclip.airclip.crypto.KeyManager
+import com.airclip.airclip.crypto.AuthenticatedPeerCrypto
 import com.airclip.airclip.device.DeviceRemovalNotice
 import com.airclip.airclip.device.WifiNetworkName
 import com.airclip.airclip.pairing.ResolvedHostCache
@@ -31,9 +32,9 @@ internal fun shouldClearPeerStateOnServiceLost(hasAuthenticatedPeer: Boolean): B
  * Also registers this device's own service so peers can discover us.
  *
  * Outgoing handshake (client side):
- *   1. On open: send   {"type":"auth","device_id":"<ours>","airclip_id":"<ours>","public_key":"<ours>"}
- *   2. On auth_ok:     register peer with their public_key for E2E encryption
- *   3. Subsequent:     handle clip messages
+ *   1. On open: send v2 auth with a challenge and private-key proof.
+ *   2. On auth_ok: verify the server proof, send auth_finish, register the pinned peer.
+ *   3. Subsequent: accept only authenticated, encrypted secure frames.
  */
 object LanBrowser {
 
@@ -199,11 +200,14 @@ object LanBrowser {
         // after discovery stops. Skip that result instead of crashing its thread.
         val myPubKey = keyManager?.publicKeyBase64OrNull()
             ?: return PeerManager.onPeerDisconnected(peerHint)
+        val km = keyManager ?: return PeerManager.onPeerDisconnected(peerHint)
+        val expectedKey = AirclipIdentity.pairedDevices[peerHint]?.publicKey
+            ?: return PeerManager.onPeerDisconnected(peerHint)
         val client = httpClient ?: return PeerManager.onPeerDisconnected(peerHint)
 
         Log.d(TAG, "Connecting to ${peerHint.take(8)} at $host:$port")
         val request = Request.Builder().url("ws://$host:$port/").build()
-        client.newWebSocket(request, OutgoingListener(peerHint, myDeviceId, myAirclipId, myPubKey))
+        client.newWebSocket(request, OutgoingListener(peerHint, myDeviceId, myAirclipId, myPubKey, expectedKey, km))
     }
 
     // ── Outgoing WebSocket listener ────────────────────────────────────────────
@@ -213,30 +217,53 @@ object LanBrowser {
         private val myDeviceId: String,
         private val myAirclipId: String,
         private val myPubKey: String,
+        private val expectedKey: String,
+        private val km: KeyManager,
     ) : WebSocketListener() {
 
-        private var authenticated = false
+        @Volatile private var authenticated = false
         private var authenticatedPeerId: String? = null
         private var connectionId: String? = null
+        private var clientChallenge: String? = null
+        private var channel: SecurePeerChannel? = null
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            val peerKey = AuthenticatedPeerCrypto.publicKey(expectedKey)
+                ?: return closeWith(webSocket, "invalid paired key")
+            val challenge = AuthenticatedPeerCrypto.challenge()
+            val proof = AuthenticatedPeerCrypto.seal(
+                AuthenticatedPeerCrypto.transcript("client", myDeviceId, peerHint,
+                    myAirclipId, challenge, ""), peerKey, km.getPrivateKeyBytes()
+            )
+            clientChallenge = challenge
             webSocket.send(PeerManager.gson.toJson(mapOf(
                 "type"       to "auth",
+                "protocol"   to AuthenticatedPeerCrypto.VERSION,
                 "device_id"  to myDeviceId,
                 "airclip_id"    to myAirclipId,       // was account_id
                 "public_key" to myPubKey,       // included so server can encrypt for us
                 "device_name" to AirclipIdentity.deviceName,
                 "platform" to "android",
+                "challenge" to challenge,
+                "proof" to proof,
             )))
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (!authenticated) closeWith(webSocket, "auth timeout")
+            }, 10_000)
             Log.d(TAG, "Sent auth to ${peerHint.take(8)}")
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (!com.airclip.airclip.HistoryTransferPolicy.canParseMessage(text.length)) {
-                Log.w(TAG, "Ignoring oversized peer message (${text.length} chars)")
+                Log.w(TAG, "Closing oversized peer message (${text.length} chars)")
+                closeWith(webSocket, "message too large")
                 return
             }
-            if (authenticated) handleMessage(webSocket, text)
+            if (authenticated) {
+                val payload = channel?.decode(text)
+                if (payload == null) closeWith(webSocket, "invalid secure frame")
+                else handleMessage(webSocket, payload)
+            }
             else               handleAuthOk(webSocket, text)
         }
 
@@ -246,30 +273,49 @@ object LanBrowser {
                 val msg = PeerManager.gson.fromJson(text, Map::class.java) as? Map<String, String>
                     ?: return closeWith(ws, "bad auth_ok JSON")
 
-                if (msg["type"] != "auth_ok") return closeWith(ws, "expected auth_ok, got ${msg["type"]}")
+                if (msg["type"] != "auth_ok" || msg["protocol"] != AuthenticatedPeerCrypto.VERSION)
+                    return closeWith(ws, "expected auth_ok v2")
 
                 val peerId  = msg["device_id"]  ?: return closeWith(ws, "missing device_id")
                 val peerKey = msg["public_key"] ?: return closeWith(ws, "missing public_key")
 
-                if (!matchesPairedKey(AirclipIdentity.pairedDevices[peerId]?.publicKey, peerKey)) {
+                if (peerId != peerHint || !matchesPairedKey(expectedKey, peerKey) ||
+                    !matchesPairedKey(AirclipIdentity.pairedDevices[peerId]?.publicKey, peerKey)) {
                     return closeWith(ws, "unpaired device")
                 }
+                val challenge = clientChallenge ?: return closeWith(ws, "missing client challenge")
+                val serverChallenge = msg["challenge"] ?: return closeWith(ws, "missing server challenge")
+                val proof = msg["proof"] ?: return closeWith(ws, "missing server proof")
+                val peerKeyBytes = AuthenticatedPeerCrypto.publicKey(peerKey)
+                    ?: return closeWith(ws, "invalid peer key")
+                if (!AuthenticatedPeerCrypto.validChallenge(serverChallenge) ||
+                    !AuthenticatedPeerCrypto.verify(proof, AuthenticatedPeerCrypto.transcript(
+                        "server", myDeviceId, peerId, myAirclipId, challenge, serverChallenge
+                    ), peerKeyBytes, km.getPrivateKeyBytes()))
+                    return closeWith(ws, "server proof failed")
 
-                // Never replace a pairing key from an unauthenticated auth_ok response.
-                // A future protocol must also prove private-key possession.
+                val finishProof = AuthenticatedPeerCrypto.seal(
+                    AuthenticatedPeerCrypto.transcript("finish", myDeviceId, peerId,
+                        myAirclipId, challenge, serverChallenge), peerKeyBytes, km.getPrivateKeyBytes()
+                )
+                ws.send(PeerManager.gson.toJson(mapOf("type" to "auth_finish",
+                    "protocol" to AuthenticatedPeerCrypto.VERSION, "proof" to finishProof)))
+                channel = SecurePeerChannel("$challenge:$serverChallenge", peerKeyBytes,
+                    km.getPrivateKeyBytes())
+                clientChallenge = null
                 authenticated = true
                 authenticatedPeerId = peerId
                 connectionId = java.util.UUID.randomUUID().toString()
 
                 PeerManager.registerPeer(Peer(
                     deviceId   = peerId,
-                    deviceName = msg["device_name"] ?: "",
+                    deviceName = AirclipIdentity.pairedDevices[peerId]?.deviceName ?: "",
                     publicKey  = peerKey,
-                    platform   = msg["platform"] ?: "",
-                    wifiNetwork = msg["ssid"],
+                    platform   = AirclipIdentity.pairedDevices[peerId]?.platform ?: "",
+                    wifiNetwork = AirclipIdentity.pairedDevices[peerId]?.wifiNetwork,
                     isIncoming = false,
                     connectionId = connectionId ?: return closeWith(ws, "missing connection id"),
-                    sendFn     = { ws.send(it) },
+                    sendFn     = { ws.send(channel!!.encode(it)) },
                     closeFn    = { ws.close(1000, "bye") },
                 ))
                 Log.d(TAG, "Outgoing auth complete: ${peerId.take(8)}")
