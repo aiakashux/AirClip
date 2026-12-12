@@ -18,7 +18,7 @@ try {
 
     $output = Join-Path $windowsRoot 'artifacts/win-x64'
     dotnet publish src/Airclip.App/Airclip.App.csproj --configuration $Configuration `
-        --runtime win-x64 --self-contained true -p:Platform=x64 --output $output
+        --runtime win-x64 --self-contained true -p:Platform=x64 -p:UseXamlCompilerExecutable=false --output $output
     if ($LASTEXITCODE -ne 0) { throw 'Windows app build failed.' }
 
     Write-Host "Airclip build: $output"
