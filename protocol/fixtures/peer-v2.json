@@ -1,0 +1,16 @@
+{
+  "notice": "PUBLIC TEST KEYS. NEVER USE FOR REAL DEVICE IDENTITIES.",
+  "alicePublicKey": "RwHQhIhFH1RaQJ+1iuPlhYHKQKw/fxFGmM1x3qxzygE=",
+  "aliceSecretKey": "PZTupJxYCu+BaTV2K+BJVZ1tFEDe3hLmoSXxhB//jm8=",
+  "bobPublicKey": "VzCACrNA/LGM5REe2p1wX5E4i0HkVEy9EDullC2yIz4=",
+  "bobSecretKey": "iHr1ijYgLgXEwc/sW/bGH61mvKhRU2AEB0sx8bVuSsk=",
+  "clientChallenge": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "serverChallenge": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+  "clientId": "pc:ঢাকা💻",
+  "serverId": "mac:test",
+  "spaceId": "space:测试",
+  "clientTranscript": "15:airclip-auth-v26:client19:pc:ঢাকা💻8:mac:test12:space:测试44:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=0:",
+  "authenticatedBox": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXipb6PSsavw5+lg/26XABq9a6Oqph5+0q19/Jy6e8njvaJ/g91pudrpK1p9hsZTDwThlK0akZKcSX7Un4fnCJTFiHvqoyHKT1iTp26yEBgVRYhiyrkXqH9eM7YAeWILHlO32m7Ueh1LvTsco2EW3cT7Ucgq1h6aUnTsTDAgsMll/213gU8bOR5qrf",
+  "payload": "{\"kindRaw\":\"text\",\"text\":\"Hello ঢাকা 💻\",\"imageDataBase64\":null}",
+  "sealedBox": "8Kxd/UBInR1PjYM5Ru3G29AQ2wAv7IclsJVwWGFqN02pSEEQjKHm79Ts5VPLbyccMXNWU6nN5BLJo6mV87FMSCGukS5dqaXc5oZilzebkzG0sK8mAltSVSe7s5DRFUyTKaOyqoRwUvFKhisc07FB/ALfjcEatjSwLD4="
+}

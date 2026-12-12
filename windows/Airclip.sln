@@ -1,0 +1,68 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Airclip.Core", "src\Airclip.Core\Airclip.Core.csproj", "{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Airclip.Protocol", "src\Airclip.Protocol\Airclip.Protocol.csproj", "{AA40D74F-EC79-44DE-A191-27E9B7BB5080}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Airclip.App", "src\Airclip.App\Airclip.App.csproj", "{44BC199B-236D-48D0-A824-716605CD186D}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Airclip.Tests", "tests\Airclip.Tests\Airclip.Tests.csproj", "{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Debug|x64 = Debug|x64
+		Release|Any CPU = Release|Any CPU
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Debug|x64.Build.0 = Debug|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Release|x64.ActiveCfg = Release|Any CPU
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E}.Release|x64.Build.0 = Release|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Debug|x64.Build.0 = Debug|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Release|x64.ActiveCfg = Release|Any CPU
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080}.Release|x64.Build.0 = Release|Any CPU
+		{44BC199B-236D-48D0-A824-716605CD186D}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Debug|Any CPU.Build.0 = Debug|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Debug|x64.ActiveCfg = Debug|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Debug|x64.Build.0 = Debug|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Release|Any CPU.ActiveCfg = Release|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Release|Any CPU.Build.0 = Release|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Release|x64.ActiveCfg = Release|x64
+		{44BC199B-236D-48D0-A824-716605CD186D}.Release|x64.Build.0 = Release|x64
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Debug|x64.Build.0 = Debug|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Release|x64.ActiveCfg = Release|Any CPU
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC}.Release|x64.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F95BE944-CC9D-4A0C-B4A2-EC7F19FB3D1E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{AA40D74F-EC79-44DE-A191-27E9B7BB5080} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{44BC199B-236D-48D0-A824-716605CD186D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{09F5ADA7-E507-4BDB-8281-23CC20D7B4FC} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+	EndGlobalSection
+EndGlobal
