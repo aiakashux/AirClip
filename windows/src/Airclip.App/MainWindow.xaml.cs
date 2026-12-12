@@ -117,9 +117,9 @@ public sealed partial class MainWindow : Window
 
     private void ClipSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (Preview is null) return;
+        if (SelectedClipPreview is null) return;
         var item = ClipList.SelectedItem as LocalTextClip;
-        Preview.Text = item?.Text ?? "";
+        SelectedClipPreview.Text = item?.Text ?? "";
         CopyButton.IsEnabled = DeleteButton.IsEnabled = item is not null;
     }
 

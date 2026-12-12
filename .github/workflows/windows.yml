@@ -22,6 +22,19 @@ jobs:
       - name: Test and publish Windows x64 preview
         shell: pwsh
         run: ./windows/scripts/build.ps1
+      - name: Verify published app starts
+        shell: pwsh
+        run: |
+          $process = Start-Process ./windows/artifacts/win-x64/Airclip.App.exe -PassThru
+          try {
+            Start-Sleep -Seconds 12
+            $process.Refresh()
+            if ($process.HasExited) { throw "Airclip exited during startup: $($process.ExitCode)" }
+            if ($process.MainWindowHandle -eq 0) { throw 'Airclip did not create a main window.' }
+            Write-Host 'Airclip created a window and remained running.'
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Airclip-windows-x64-preview

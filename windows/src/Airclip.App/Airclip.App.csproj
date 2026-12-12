@@ -21,6 +21,6 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
     <ProjectReference Include="../Airclip.Core/Airclip.Core.csproj" />
     <ProjectReference Include="../Airclip.Protocol/Airclip.Protocol.csproj" />
-    <Content Include="Assets/Airclip.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Update="Assets/Airclip.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
