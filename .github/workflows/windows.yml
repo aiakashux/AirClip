@@ -25,6 +25,7 @@ jobs:
       - name: Verify published app starts
         shell: pwsh
         run: |
+          $env:AIRCLIP_STARTUP_DIAGNOSTICS = Join-Path $env:RUNNER_TEMP "airclip-startup.txt"
           $process = Start-Process ./windows/artifacts/win-x64/Airclip.App.exe -PassThru
           try {
             Start-Sleep -Seconds 12
@@ -32,6 +33,10 @@ jobs:
             if ($process.HasExited) { throw "Airclip exited during startup: $($process.ExitCode)" }
             if ($process.MainWindowHandle -eq 0) { throw 'Airclip did not create a main window.' }
             Write-Host 'Airclip created a window and remained running.'
+          } catch {
+            if (Test-Path $env:AIRCLIP_STARTUP_DIAGNOSTICS) { Get-Content $env:AIRCLIP_STARTUP_DIAGNOSTICS }
+            Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=(Get-Date).AddMinutes(-2) } -ErrorAction SilentlyContinue | Where-Object Message -Match 'Airclip' | Select-Object -ExpandProperty Message
+            throw
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id }
           }

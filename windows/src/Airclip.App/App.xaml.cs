@@ -9,7 +9,17 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        window = new MainWindow();
-        window.Activate();
+        try
+        {
+            window = new MainWindow();
+            window.Activate();
+        }
+        catch (Exception error)
+        {
+            // Opt-in startup diagnostics for CI; no clipboard content is accessed here.
+            var diagnosticsPath = Environment.GetEnvironmentVariable("AIRCLIP_STARTUP_DIAGNOSTICS");
+            if (!string.IsNullOrEmpty(diagnosticsPath)) File.WriteAllText(diagnosticsPath, error.ToString());
+            throw;
+        }
     }
 }
