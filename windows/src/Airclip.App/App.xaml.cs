@@ -9,6 +9,12 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        var diagnosticsPath = Environment.GetEnvironmentVariable("AIRCLIP_STARTUP_DIAGNOSTICS");
+        EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> startupError = (_, e) =>
+        {
+            if (!string.IsNullOrEmpty(diagnosticsPath)) File.AppendAllText(diagnosticsPath, e.Exception + Environment.NewLine);
+        };
+        if (!string.IsNullOrEmpty(diagnosticsPath)) AppDomain.CurrentDomain.FirstChanceException += startupError;
         try
         {
             window = new MainWindow();
@@ -17,9 +23,9 @@ public partial class App : Application
         catch (Exception error)
         {
             // Opt-in startup diagnostics for CI; no clipboard content is accessed here.
-            var diagnosticsPath = Environment.GetEnvironmentVariable("AIRCLIP_STARTUP_DIAGNOSTICS");
-            if (!string.IsNullOrEmpty(diagnosticsPath)) File.WriteAllText(diagnosticsPath, error.ToString());
+            if (!string.IsNullOrEmpty(diagnosticsPath)) File.AppendAllText(diagnosticsPath, error.ToString());
             throw;
         }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= startupError; }
     }
 }

@@ -12,10 +12,12 @@ public sealed partial class MainWindow : Window
     private readonly LocalSessionHistory history = new();
     private TrayIcon? tray;
     private bool quitting;
+    private bool initialized;
 
     public MainWindow()
     {
         InitializeComponent();
+        initialized = true;
         AppWindow.Resize(new SizeInt32(1000, 720));
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Airclip.ico");
         AppWindow.SetIcon(iconPath);
@@ -112,12 +114,12 @@ public sealed partial class MainWindow : Window
 
     private void SearchChanged(object sender, TextChangedEventArgs e)
     {
-        if (ClipList is not null) RefreshItems(ClipList.SelectedItem as LocalTextClip);
+        if (initialized) RefreshItems(ClipList.SelectedItem as LocalTextClip);
     }
 
     private void ClipSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (SelectedClipPreview is null) return;
+        if (!initialized) return;
         var item = ClipList.SelectedItem as LocalTextClip;
         SelectedClipPreview.Text = item?.Text ?? "";
         CopyButton.IsEnabled = DeleteButton.IsEnabled = item is not null;
@@ -125,7 +127,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (HomePanel is null) return;
+        if (!initialized) return;
         var page = (args.SelectedItem as NavigationViewItem)?.Tag as string;
         HomePanel.Visibility = page == "home" ? Visibility.Visible : Visibility.Collapsed;
         DevicesPanel.Visibility = page == "devices" ? Visibility.Visible : Visibility.Collapsed;
@@ -134,7 +136,7 @@ public sealed partial class MainWindow : Window
 
     private void ThemeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (Root is null) return;
+        if (!initialized) return;
         Root.RequestedTheme = ThemePicker.SelectedIndex switch
         {
             1 => ElementTheme.Light, 2 => ElementTheme.Dark, _ => ElementTheme.Default
