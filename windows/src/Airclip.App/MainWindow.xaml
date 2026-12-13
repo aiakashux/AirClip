@@ -40,7 +40,7 @@
                                       AutomationProperties.Name="Clipboard history">
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="core:LocalTextClip">
-                                        <TextBlock Text="{x:Bind Preview}" TextWrapping="Wrap" MaxLines="3" Margin="4,8" />
+                                        <TextBlock Text="{Binding Preview}" TextWrapping="Wrap" MaxLines="3" Margin="4,8" />
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
