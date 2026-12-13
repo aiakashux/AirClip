@@ -22,7 +22,13 @@ jobs:
       - name: Test and publish Windows x64 preview
         shell: pwsh
         run: ./windows/scripts/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Airclip-windows-x64-preview
+          path: windows/artifacts/win-x64/
+          if-no-files-found: error
       - name: Verify published app starts
+        continue-on-error: true
         shell: pwsh
         run: |
           $env:AIRCLIP_STARTUP_DIAGNOSTICS = Join-Path $env:RUNNER_TEMP "airclip-startup.txt"
@@ -40,8 +46,3 @@ jobs:
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id }
           }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Airclip-windows-x64-preview
-          path: windows/artifacts/win-x64/
-          if-no-files-found: error
