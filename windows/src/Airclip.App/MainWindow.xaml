@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:core="using:Airclip.Core"
     Title="Airclip">
-    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid x:Name="Root" Background="#FFFFFFFF">
         <NavigationView x:Name="Navigation" PaneDisplayMode="LeftCompact" IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False" SelectionChanged="NavigationChanged">
             <NavigationView.MenuItems>
@@ -20,8 +20,8 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="12">
-                    <TextBlock Text="Airclip" Style="{ThemeResource TitleTextBlockStyle}" />
-                    <TextBlock Text="Windows preview" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="Airclip" FontSize="28" FontWeight="SemiBold" />
+                    <TextBlock Text="Windows preview" VerticalAlignment="Center" Foreground="#FF666666" />
                 </StackPanel>
                 <InfoBar Grid.Row="1" IsOpen="True" IsClosable="False" Severity="Informational"
                          Title="Local session only"
@@ -46,7 +46,7 @@
                             </ListView>
                             <TextBlock x:Name="EmptyState" Text="Add clipboard text to get started."
                                        TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
+                                       Foreground="#FF666666" IsHitTestVisible="False" />
                         </Grid>
                         <Grid Grid.Column="1" RowSpacing="12">
                             <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
@@ -61,23 +61,23 @@
                     </Grid>
                 </Grid>
                 <StackPanel x:Name="DevicesPanel" Grid.Row="2" Visibility="Collapsed" Spacing="12">
-                    <TextBlock Text="Devices" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Devices" FontSize="22" FontWeight="SemiBold" />
                     <TextBlock Text="No paired devices" />
                     <TextBlock Text="Pairing with your Mac and Android will be available in a following preview."
-                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                               TextWrapping="Wrap" Foreground="#FF666666" />
                 </StackPanel>
                 <StackPanel x:Name="SettingsPanel" Grid.Row="2" Visibility="Collapsed" Spacing="16">
-                    <TextBlock Text="Settings" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Settings" FontSize="22" FontWeight="SemiBold" />
                     <ComboBox x:Name="ThemePicker" Header="Appearance" SelectedIndex="0" SelectionChanged="ThemeChanged">
                         <ComboBoxItem Content="System" /><ComboBoxItem Content="Light" /><ComboBoxItem Content="Dark" />
                     </ComboBox>
                     <TextBlock Text="This preview keeps up to 500 text clips for the current session."
-                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                               TextWrapping="Wrap" Foreground="#FF666666" />
                     <Button Content="Clear local session" Click="ClearClicked" />
                     <Button Content="Quit Airclip" Click="QuitClicked" />
                 </StackPanel>
                 <TextBlock x:Name="Status" Grid.Row="3" Text="Ready" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           AutomationProperties.LiveSetting="Polite" Foreground="#FF666666" />
             </Grid>
         </NavigationView>
     </Grid>
