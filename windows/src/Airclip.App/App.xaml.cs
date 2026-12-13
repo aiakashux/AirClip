@@ -33,7 +33,12 @@ public partial class App : Application
         catch (Exception error)
         {
             // Opt-in startup diagnostics for CI; no clipboard content is accessed here.
-            if (!string.IsNullOrEmpty(diagnosticsPath)) File.AppendAllText(diagnosticsPath, error.ToString());
+            if (!string.IsNullOrEmpty(diagnosticsPath))
+            {
+                var details = string.Join(Environment.NewLine, error.GetType().GetProperties().Select(property =>
+                    $"{property.Name}={property.GetValue(error)}"));
+                File.AppendAllText(diagnosticsPath, $"HRESULT=0x{error.HResult:X8}{Environment.NewLine}{error}{Environment.NewLine}{details}");
+            }
             throw;
         }
         finally { AppDomain.CurrentDomain.FirstChanceException -= startupError; }
