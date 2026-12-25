@@ -125,15 +125,6 @@ public sealed partial class MainWindow : Window
         CopyButton.IsEnabled = DeleteButton.IsEnabled = item is not null;
     }
 
-    private void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
-    {
-        if (!initialized) return;
-        var page = (args.SelectedItem as NavigationViewItem)?.Tag as string;
-        HomePanel.Visibility = page == "home" ? Visibility.Visible : Visibility.Collapsed;
-        DevicesPanel.Visibility = page == "devices" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsPanel.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
-    }
-
     private void ThemeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!initialized) return;

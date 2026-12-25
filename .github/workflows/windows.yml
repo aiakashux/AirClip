@@ -28,7 +28,6 @@ jobs:
           path: windows/artifacts/win-x64/
           if-no-files-found: error
       - name: Verify published app starts
-        continue-on-error: true
         shell: pwsh
         run: |
           $env:AIRCLIP_STARTUP_DIAGNOSTICS = Join-Path $env:RUNNER_TEMP "airclip-startup.txt"
