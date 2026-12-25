@@ -24,8 +24,9 @@ The crypto library is not connected to the UI yet. It must only be used by a fut
 - 25 core/protocol/local-session tests passed on macOS with .NET 10.0.404 and the packaged native libsodium library.
 - The current Swift `PeerAuthProtocol` implementation was checked against the shared Unicode transcript fixture and matched.
 - Tray interop C# compiled independently with zero warnings/errors; this does not validate Windows behavior.
-- Windows app dependencies restored successfully. Full app compilation reached the Windows-only `XamlCompiler.exe` and stopped on macOS with `cannot execute binary file`. No Windows executable or successful Windows UI build is claimed yet.
-- XAML/project XML parsing and source whitespace checks passed. Windows CI and the manual smoke checklist below remain pending.
+- GitHub Actions run [51782282636](https://github.com/aiakashux/AirClip/actions/runs/51782282636) passed the Windows x64 build, all 25 tests, and a 12-second startup check that confirmed the full clipboard window was created. The build script also copies the app-specific PRI and compiled XAML files into the unpackaged publish folder.
+- The published x64 self-contained output is in `windows/artifacts/win-x64/`. Keep the whole folder together when copying it to Windows; the `.exe` alone is not sufficient.
+- Manual interaction testing on a Windows 11 PC is still pending.
 
 ## Build on the Windows PC
 
@@ -39,7 +40,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\scripts\build.ps1 
 
 The execution-policy option applies only to this PowerShell process. The script tests the core and publishes an unpackaged, self-contained development folder at `windows/artifacts/win-x64/`. Run `Airclip.App.exe` from that folder; keep all supporting files together. No signing certificate, Store account, firewall changes or administrator runtime are needed for this local-only preview.
 
-If the build fails, keep the build output for diagnosis. Do not install a random missing DLL from a download site. Windows compilation has not been verified from the Mac development environment; the CI workflow will perform it when these files are pushed to GitHub. The workflow has been added locally but has not been dispatched.
+### Windows code signing
+
+The preview workflow can sign Airclip's executable and managed assemblies plus the bundled libsodium native DLL with Microsoft's public-trust Artifact Signing service before uploading the artifact. Until signing is configured, it deliberately publishes an unsigned preview; Windows Smart App Control can block that build or one of its DLLs.
+
+To enable signing, the account owner must create an Azure Artifact Signing account, complete Microsoft's public-trust identity validation, create a certificate profile, and configure GitHub Actions OIDC federation for this repository. The federated identity needs the **Artifact Signing Certificate Profile Signer** role. Then add these GitHub repository Actions secrets: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`. Add these Actions variables: `AIRCLIP_WINDOWS_SIGNING=enabled`, `AZURE_SIGNING_ENDPOINT` (the region-specific account endpoint), `AZURE_SIGNING_ACCOUNT_NAME`, and `AZURE_SIGNING_PROFILE_NAME`. The account, identity validation, and certificate profile are created in the [Microsoft Artifact Signing quickstart](https://learn.microsoft.com/azure/trusted-signing/quickstart); the [official GitHub Action guide](https://github.com/Azure/artifact-signing-action) documents OIDC and signing inputs.
+
+Public-trust issuance requires Microsoft's identity validation and an eligible Azure subscription. Do not use a self-signed certificate for distributed builds: it will not establish public trust on testers' PCs. Microsoft notes that new signed apps may still need time to build SmartScreen reputation.
+
+The Windows app build requires Visual Studio MSBuild because the WinUI XAML compiler does not run correctly under the .NET CLI MSBuild host. The script locates MSBuild with `vswhere`; install Visual Studio Build Tools with MSBuild and Windows development tools if it is missing. If the build fails, keep the build output for diagnosis. Do not install a random missing DLL from a download site.
 
 ## Core tests on Mac, Windows or Linux
 

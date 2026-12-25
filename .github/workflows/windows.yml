@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   build-and-test:
@@ -22,6 +23,37 @@ jobs:
       - name: Test and publish Windows x64 preview
         shell: pwsh
         run: ./windows/scripts/build.ps1
+      - name: Sign in to Azure for Microsoft Artifact Signing
+        if: vars.AIRCLIP_WINDOWS_SIGNING == 'enabled' && github.event_name != 'pull_request'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows binaries with Microsoft Artifact Signing
+        if: vars.AIRCLIP_WINDOWS_SIGNING == 'enabled' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE_NAME }}
+          files: |
+            ${{ github.workspace }}\windows\artifacts\win-x64\Airclip.App.exe
+            ${{ github.workspace }}\windows\artifacts\win-x64\Airclip.App.dll
+            ${{ github.workspace }}\windows\artifacts\win-x64\Airclip.Core.dll
+            ${{ github.workspace }}\windows\artifacts\win-x64\Airclip.Protocol.dll
+            ${{ github.workspace }}\windows\artifacts\win-x64\libsodium.dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Explain unsigned preview mode
+        if: vars.AIRCLIP_WINDOWS_SIGNING != 'enabled' || github.event_name == 'pull_request'
+        shell: pwsh
+        run: Write-Host 'Signing is not configured; this artifact is an unsigned development preview and Smart App Control may block it.'
       - uses: actions/upload-artifact@v4
         with:
           name: Airclip-windows-x64-preview
