@@ -29,6 +29,15 @@ try {
         /p:SelfContained=true /p:UseXamlCompilerExecutable=false /p:PublishDir="$output/"
     if ($LASTEXITCODE -ne 0) { throw 'Windows app build failed.' }
 
+    # Publish omits the app-specific PRI and XBF files for this unpackaged WinUI app.
+    # Keep them beside the executable so LoadComponent can resolve the compiled XAML.
+    $appBuild = Join-Path $windowsRoot "src/Airclip.App/bin/x64/$Configuration/net10.0-windows10.0.22621.0/win-x64"
+    foreach ($resource in @('Airclip.App.pri', 'App.xbf', 'MainWindow.xbf')) {
+        $source = Join-Path $appBuild $resource
+        if (-not (Test-Path $source)) { throw "Required WinUI resource is missing: $source" }
+        Copy-Item $source $output -Force
+    }
+
     Write-Host "Airclip build: $output"
     Write-Host 'Keep the entire folder together; this is not a single-file executable.'
     if ($Run) { Start-Process (Join-Path $output 'Airclip.App.exe') }
