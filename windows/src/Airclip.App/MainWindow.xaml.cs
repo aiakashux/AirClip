@@ -108,8 +108,6 @@ public sealed partial class MainWindow : Window
         var items = history.Items.Where(item => item.Text.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         ClipList.ItemsSource = items;
         ClipList.SelectedItem = selected is not null && items.Contains(selected) ? selected : items.FirstOrDefault();
-        EmptyState.Text = history.Items.Count == 0 ? "Add clipboard text to get started." : "No matching clips.";
-        EmptyState.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SearchChanged(object sender, TextChangedEventArgs e)
