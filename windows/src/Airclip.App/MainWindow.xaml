@@ -3,44 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Airclip">
-    <Grid x:Name="Root" Padding="24" Background="#FFFFFFFF" RowSpacing="16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <StackPanel Orientation="Horizontal" Spacing="12">
-            <TextBlock Text="Airclip" FontSize="28" FontWeight="SemiBold" />
-            <TextBlock Text="Windows preview" VerticalAlignment="Center" Foreground="#FF666666" />
-        </StackPanel>
-        <Grid Grid.Row="1" RowSpacing="12">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-            <Grid ColumnSpacing="12">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <TextBox x:Name="Search" PlaceholderText="Search clips" TextChanged="SearchChanged" />
-                <Button x:Name="CaptureButton" Grid.Column="1" Content="Add clipboard text" Click="CaptureClicked" />
-            </Grid>
-            <Grid Grid.Row="1" ColumnSpacing="20">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                <ListView x:Name="ClipList" DisplayMemberPath="Preview" SelectionMode="Single" SelectionChanged="ClipSelected" />
-                <TextBox x:Name="SelectedClipPreview" Grid.Column="1" IsReadOnly="True" TextWrapping="Wrap"
-                         AcceptsReturn="True" FontFamily="Consolas" />
-            </Grid>
-            <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
-                <Button x:Name="CopyButton" Content="Copy" IsEnabled="False" Click="CopyClicked" />
-                <Button x:Name="DeleteButton" Content="Delete" IsEnabled="False" Click="DeleteClicked" />
-                <Button Content="Clear session" Click="ClearClicked" />
-                <ComboBox x:Name="ThemePicker" Header="Appearance" SelectedIndex="0" SelectionChanged="ThemeChanged">
-                    <ComboBoxItem Content="System" /><ComboBoxItem Content="Light" /><ComboBoxItem Content="Dark" />
-                </ComboBox>
-                <Button Content="Quit Airclip" Click="QuitClicked" />
-            </StackPanel>
-        </Grid>
-        <TextBlock x:Name="Status" Grid.Row="2" Text="Local session only — pairing and sync aren’t available yet."
-                   TextWrapping="Wrap" Foreground="#FF666666" />
+    <Grid>
+        <TextBlock Text="Airclip Windows preview" HorizontalAlignment="Center" VerticalAlignment="Center" />
     </Grid>
 </Window>
